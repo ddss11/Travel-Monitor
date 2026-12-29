@@ -1780,7 +1780,7 @@ def parse_google_hotel_providers(html_text, checkin, checkout):
     return out
 
 
-CITY_ENTITY_RE = re.compile(r"0x[0-9a-f]{16}:0x[0-9a-f]{16}")
+CITY_ENTITY_RE = re.compile(r"0x[0-9a-f]{15,16}:0x[0-9a-f]{15,16}")
 
 
 def extract_google_city_entity(html_text):
@@ -1798,8 +1798,10 @@ def extract_google_city_name(html_text, fallback):
 def build_google_hotel_ts(entity, city_name, checkin, checkout):
     """Собирает protobuf-параметр ts для Google Hotels с нужными датами."""
     city_bytes = (city_name or "").encode("utf-8")
+    first_part = entity.split(":", 1)[0]
+    prefix = b"2#" if len(first_part) == 17 else b"2%"  # 0x + 15 hex digits → 2#
     entity_string = (
-        b"2%" + entity.encode("ascii") + b":" + _encode_varint(len(city_bytes)) + city_bytes
+        prefix + entity.encode("ascii") + b":" + _encode_varint(len(city_bytes)) + city_bytes
     )
     inner = b"\x12" + _encode_varint(len(entity_string)) + entity_string
     f1 = b"\x0a" + _encode_varint(len(inner)) + inner
