@@ -1751,11 +1751,11 @@ def parse_google_hotel_providers(html_text, checkin, checkout):
         if actual_url.startswith("http%3A") or actual_url.startswith("https%3A"):
             actual_url = urllib.parse.unquote(actual_url)
         host = urllib.parse.urlparse(actual_url).netloc.lower()
-        if "booking.com" in host:
+        if host == "booking.com" or host.endswith(".booking.com"):
             source = "Booking.com"
-        elif "expedia." in host:
+        elif host == "expedia.com" or host.endswith(".expedia.com"):
             source = "Expedia"
-        elif "hotels.com" in host:
+        elif host == "hotels.com" or host.endswith(".hotels.com"):
             source = "Hotels.com"
         else:
             continue
