@@ -58,6 +58,8 @@ SEEN_TTL_DAYS = 30
 PRICE_DROP_REPEAT = 0.95
 MAX_DEALS = 60
 MAX_ARTICLE_CHARS = 16000
+MAX_PRICE_HISTORY_ENTRIES = 60
+MAX_PRICE_HISTORY_KEYS = 400
 
 MIN_HOTEL_DISCOUNT_PCT = 20
 MAX_HOTEL_DEALS = 40
@@ -3186,6 +3188,7 @@ def load_state():
         "awards": [],
         "award_bonuses": [],
         "award_sources": [],
+        "price_history": {},
         "hotel_seen": {},
         "hotel_history": {},
         "hotel_ts_cache": {},
@@ -3204,6 +3207,59 @@ def load_state():
     except Exception:
         pass
     return default
+
+
+def record_price_history(history, key, price, now):
+    if not key or price is None:
+        return
+    try:
+        value = round(float(price), 2)
+    except Exception:
+        return
+    item = history.get(key)
+    if not isinstance(item, dict) or not isinstance(item.get("entries"), list):
+        item = {"entries": []}
+    entries = item["entries"]
+    today = now.astimezone(TZ).date().isoformat()
+    last = entries[-1] if entries else None
+    same_price = False
+    last_day = ""
+    if isinstance(last, dict):
+        try:
+            same_price = abs(float(last.get("price")) - value) < 0.005
+        except Exception:
+            same_price = False
+        last_dt = parse_dt(last.get("at") or "")
+        if last_dt:
+            last_day = last_dt.astimezone(TZ).date().isoformat()
+    if same_price and last_day == today:
+        return
+    entries.append({"at": now.isoformat(), "price": value})
+    if len(entries) > MAX_PRICE_HISTORY_ENTRIES:
+        del entries[:-MAX_PRICE_HISTORY_ENTRIES]
+    history[key] = {"entries": entries, "updated": now.isoformat()}
+
+
+def update_price_history(history, deals, hotels, awards, now):
+    if not isinstance(history, dict):
+        history = {}
+    for deal in deals or []:
+        key = f"flight|{deal.get('origin')}|{deal.get('destination')}|{deal.get('depart_date')}|{deal.get('return_date')}"
+        record_price_history(history, key, deal.get("price_usd"), now)
+    for hotel in hotels or []:
+        key = f"hotel|{hotel.get('key')}"
+        record_price_history(history, key, hotel.get("price_per_night"), now)
+    for award in awards or []:
+        key = f"award|{award.get('key')}"
+        record_price_history(history, key, award.get("points"), now)
+    if len(history) > MAX_PRICE_HISTORY_KEYS:
+        ordered = sorted(
+            history.items(),
+            key=lambda item: str((item[1] or {}).get("updated") or ""),
+            reverse=True,
+        )
+        history = dict(ordered[:MAX_PRICE_HISTORY_KEYS])
+    return history
 
 
 def save_state(state):
@@ -3310,7 +3366,8 @@ def main():
         old = seen.get(key)
         if old:
             old_price = old.get("price")
-            if old_price is not None and deal["price_usd"] >= float(old_price) * PRICE_DROP_REPEAT:
+            unchanged = old_price is not None and deal["price_usd"] >= float(old_price) * PRICE_DROP_REPEAT
+            if unchanged and old.get("notified"):
                 continue
         notify_deals.append(deal)
 
@@ -3341,12 +3398,17 @@ def main():
     state["awards"] = awards
     state["award_bonuses"] = award_bonuses
     state["award_sources"] = award_sources
+    state["price_history"] = update_price_history(state.get("price_history"), deals, hotels, awards, now)
     state["thresholds"] = dict(DEFAULT_THRESHOLDS)
     state["report_updated_at"] = now.isoformat()
     state["manual_run"] = os.environ.get("FORCE_RUN") == "1"
 
     report_hotels = notify_hotels[:MAX_REPORT_HOTELS]
     delivered = False
+    notified_deal_keys = {
+        f"{deal['origin']}-{deal['destination']}-{deal['depart_date']}-{deal['return_date']}"
+        for deal in notify_deals
+    }
     if notify_deals or report_hotels:
         report = build_report(notify_deals, report_hotels, local_now, hotel_total=len(hotels))
         write_report(report)
@@ -3356,36 +3418,44 @@ def main():
         )
         if not delivered:
             create_github_issue(report, local_now)
-        for deal in notify_deals:
-            key = f"{deal['origin']}-{deal['destination']}-{deal['depart_date']}-{deal['return_date']}"
-            old = seen.get(key) or {}
-            seen[key] = {
-                "first": old.get("first") or now.isoformat(),
-                "notified": now.isoformat(),
-                "price": deal["price_usd"],
-                "title": f"{deal['origin']}-{deal['destination']} {deal['depart_date']}",
-            }
-        # В отчёт попадают только лучшие 10 отелей, но остальные тоже считаем
-        # просмотренными, чтобы не присылать их пачкой на следующий день.
-        for hotel in hotels:
-            key = hotel["key"]
-            old = hotel_seen.get(key) or {}
-            old_price = old.get("price")
-            price = float(hotel["price_per_night"])
-            if old_price is not None:
-                price = min(price, float(old_price))
-            hotel_seen[key] = {
-                "first": old.get("first") or now.isoformat(),
-                "notified": old.get("notified") or now.isoformat(),
-                "price": price,
-                "title": f"{hotel.get('hotel')} {hotel.get('city')} {hotel.get('checkin')}",
-            }
         state["last_notified_at"] = now.isoformat()
         write_summary("\n---\n\n" + report)
         print(report, flush=True)
     else:
         print("[info] ничего нового не прошло фильтр; в чат не пишем", flush=True)
         write_summary("В чат не пишем: нет новых предложений, прошедших фильтр.")
+
+    # Все увиденные предложения считаем просмотренными: сохранённые в спейсе
+    # не придут в отчёт повторно, пока цена не упадёт больше чем на 5%.
+    for deal in deals:
+        key = f"{deal['origin']}-{deal['destination']}-{deal['depart_date']}-{deal['return_date']}"
+        old = seen.get(key) or {}
+        old_price = old.get("price")
+        price = float(deal.get("price_usd") or 0)
+        if old_price is not None:
+            price = min(price, float(old_price))
+        fired = key in notified_deal_keys
+        seen[key] = {
+            "first": old.get("first") or now.isoformat(),
+            "notified": now.isoformat() if fired else (old.get("notified") or ""),
+            "price": price,
+            "title": f"{deal.get('origin')}-{deal.get('destination')} {deal.get('depart_date')}",
+        }
+    # В отчёт попадают только лучшие 10 отелей, но остальные тоже считаем
+    # просмотренными, чтобы не присылать их пачкой на следующий день.
+    for hotel in hotels:
+        key = hotel["key"]
+        old = hotel_seen.get(key) or {}
+        old_price = old.get("price")
+        price = float(hotel.get("price_per_night") or 0)
+        if old_price is not None:
+            price = min(price, float(old_price))
+        hotel_seen[key] = {
+            "first": old.get("first") or now.isoformat(),
+            "notified": old.get("notified") or now.isoformat(),
+            "price": price,
+            "title": f"{hotel.get('hotel')} {hotel.get('city')} {hotel.get('checkin')}",
+        }
 
     # чистим старые записи seen
     for key in list(seen.keys()):

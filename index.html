@@ -213,6 +213,31 @@
   .award-bonus-line { color: #ffe0a6; font-size: 12.5px; background: rgba(247, 185, 85, .09); border: 1px solid rgba(247, 185, 85, .26); border-radius: 10px; padding: 8px 10px; margin-top: 11px; }
   .award-basis { color: var(--muted); font-size: 12px; margin-top: 9px; }
 
+  .save-btn {
+    appearance: none; cursor: pointer; border: 1px solid var(--border);
+    background: rgba(9, 15, 25, .6); color: var(--muted);
+    border-radius: 10px; padding: 8px 11px; font-size: 12.5px; font-weight: 700;
+  }
+  .save-btn.saved { color: #fff3d6; border-color: rgba(247, 185, 85, .55); background: rgba(247, 185, 85, .14); }
+  .saved-card::before { background: linear-gradient(90deg, transparent, rgba(101, 200, 255, .85), transparent); opacity: 1; }
+  .badge.saved-drop { color: #d8ffef; border-color: rgba(55, 217, 154, .5); background: rgba(55, 217, 154, .14); }
+  .badge.saved-up { color: #ffe3ad; border-color: rgba(247, 185, 85, .42); background: rgba(247, 185, 85, .11); }
+  .saved-fields { display: grid; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+  .saved-fields label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .saved-input {
+    width: 100%; border: 1px solid var(--border); background: #0c1522; color: var(--text);
+    border-radius: 10px; padding: 9px 10px; font-size: 13px; outline: 0;
+  }
+  .saved-input:focus { border-color: rgba(101, 200, 255, .62); box-shadow: 0 0 0 3px rgba(101, 200, 255, .09); }
+  textarea.saved-input { min-height: 64px; resize: vertical; }
+  .saved-link-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .saved-link-row .saved-input { flex: 1; min-width: 160px; }
+  .saved-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+  .saved-stats .label { display: block; color: var(--faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; margin-bottom: 2px; }
+  .saved-stats .value { display: block; color: #dfe9fa; font-size: 13px; font-weight: 650; }
+  .history-line { color: var(--muted); font-size: 12px; margin-top: 10px; background: rgba(101, 200, 255, .05); border: 1px solid rgba(101, 200, 255, .14); border-radius: 10px; padding: 8px 10px; overflow-wrap: anywhere; }
+  .saved-remove { appearance: none; background: transparent; border: 1px solid rgba(255, 122, 122, .35); color: #ffb9b9; border-radius: 9px; padding: 7px 11px; font-size: 12px; }
+
   @media (max-width: 560px) {
     .wrap { padding: 16px 12px 44px; }
     .hero-top { align-items: flex-start; }
@@ -225,7 +250,7 @@
     .sources { grid-template-columns: 1fr; }
     .badges { max-width: 64%; }
     .price { font-size: 28px; }
-    .meta-grid, .hotel-stats { grid-template-columns: 1fr; }
+    .meta-grid, .hotel-stats, .saved-stats { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -331,15 +356,12 @@
     </section>
 
     <section class="panel hidden" id="panel-saved" role="tabpanel">
-      <div class="card placeholder">
-        <div class="empty-icon" aria-hidden="true">
-          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.2L5 21V4.5a1 1 0 0 1 1-1z"/>
-          </svg>
-        </div>
-        <h2>Сохранённые</h2>
-        <p>Вкладка готова. Сохранение предложений, заметки и история цен появятся здесь после подключения избранного.</p>
+      <div class="base-note">Сохранённые предложения хранятся на этом устройстве. Цены сверяются с текущим сканом и историей: если цена упала после сохранения, появится пометка. В ежедневный отчёт сохранённое не приходит повторно, пока цена не изменилась.</div>
+      <div class="list-head">
+        <h2>Сохранённые предложения</h2>
+        <span class="count" id="savedCount">—</span>
       </div>
+      <div id="savedList"></div>
     </section>
   </main>
 
@@ -405,11 +427,13 @@ const AWARD_SOURCE_DEFS = [
 
 const AWARD_PARTNERS_LINE = "United, Southwest, JetBlue, Aeroplan, Virgin Atlantic, British Airways, Flying Blue, Emirates, Singapore, Hyatt, Marriott и IHG";
 const BALANCE_KEY = "chasePointsBalanceV1";
+const SAVED_KEY = "travelSavedV1";
 
-let state = { deals: [], sources: [], hotels: [], hotel_sources: [], awards: [], award_bonuses: [], award_sources: [], last_run: null };
+let state = { deals: [], sources: [], hotels: [], hotel_sources: [], awards: [], award_bonuses: [], award_sources: [], price_history: {}, last_run: null };
 let thresholds = loadThresholds();
 let originFilter = "ALL";
 let pointsBalance = loadBalance();
+let savedItems = loadSaved();
 
 const dealsEl = document.getElementById("deals");
 const countEl = document.getElementById("dealCount");
@@ -420,6 +444,8 @@ const awardCountEl = document.getElementById("awardCount");
 const awardBonusesEl = document.getElementById("awardBonuses");
 const chasePointsInput = document.getElementById("chasePoints");
 const balanceNote = document.getElementById("balanceNote");
+const savedListEl = document.getElementById("savedList");
+const savedCountEl = document.getElementById("savedCount");
 const sourcesEl = document.getElementById("sources");
 const hotelSourcesEl = document.getElementById("hotelSources");
 const awardSourcesEl = document.getElementById("awardSources");
@@ -479,6 +505,371 @@ function saveBalance() {
   } catch (err) {
     // ignore
   }
+}
+
+function flightHistoryKey(deal) {
+  return "flight|" + [
+    deal && deal.origin ? deal.origin : "",
+    deal && deal.destination ? deal.destination : "",
+    deal && deal.depart_date ? deal.depart_date : "",
+    deal && deal.return_date ? deal.return_date : ""
+  ].join("|");
+}
+
+function hotelHistoryKey(hotel) {
+  return "hotel|" + (hotel && hotel.key ? hotel.key : "");
+}
+
+function awardHistoryKey(award) {
+  return "award|" + (award && award.key ? award.key : "");
+}
+
+function loadSaved() {
+  try {
+    const raw = localStorage.getItem(SAVED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item && item.key && item.kind);
+  } catch (err) {
+    return [];
+  }
+}
+
+function saveSaved() {
+  try {
+    localStorage.setItem(SAVED_KEY, JSON.stringify(savedItems));
+  } catch (err) {
+    // ignore
+  }
+}
+
+function isSavedKey(key) {
+  return savedItems.some((item) => item.key === key);
+}
+
+function savedItemByKey(key) {
+  return savedItems.find((item) => item.key === key) || null;
+}
+
+function savedButtonHtml(kind, key) {
+  const saved = isSavedKey(key);
+  return (
+    '<button class="save-btn' + (saved ? ' saved' : '') + '" type="button" data-save-kind="' + esc(kind) +
+    '" data-save-key="' + esc(key) + '">' + (saved ? '★ Сохранено' : '☆ Сохранить') + '</button>'
+  );
+}
+
+function findCurrentByKey(kind, key) {
+  if (kind === "flight") {
+    return (Array.isArray(state.deals) ? state.deals : []).find((deal) => deal && flightHistoryKey(deal) === key) || null;
+  }
+  if (kind === "hotel") {
+    return (Array.isArray(state.hotels) ? state.hotels : []).find((hotel) => hotel && hotelHistoryKey(hotel) === key) || null;
+  }
+  if (kind === "award") {
+    return (Array.isArray(state.awards) ? state.awards : []).find((award) => award && awardHistoryKey(award) === key) || null;
+  }
+  return null;
+}
+
+function makeSavedRecord(kind, key) {
+  const nowIso = new Date().toISOString();
+  if (kind === "flight") {
+    const deal = findCurrentByKey("flight", key);
+    if (!deal) return null;
+    const link = deal.booking_url || deal.url || "";
+    return {
+      key,
+      kind,
+      saved_at: nowIso,
+      saved_price: Number(deal.price_usd) || 0,
+      note: "",
+      link,
+      snapshot: {
+        origin: deal.origin || "",
+        destination: deal.destination || "",
+        destination_city: deal.destination_city || "",
+        destination_country: deal.destination_country || "",
+        depart_date: deal.depart_date || "",
+        return_date: deal.return_date || "",
+        nights: Number(deal.nights) || 0,
+        airline: deal.airline || "",
+        price_usd: Number(deal.price_usd) || 0,
+        price_source: deal.price_source || deal.source || "",
+        mistake: !!deal.mistake
+      }
+    };
+  }
+  if (kind === "hotel") {
+    const hotel = findCurrentByKey("hotel", key);
+    if (!hotel) return null;
+    return {
+      key,
+      kind,
+      saved_at: nowIso,
+      saved_price: Number(hotel.price_per_night) || 0,
+      note: "",
+      link: hotel.url || "",
+      snapshot: {
+        hotel: hotel.hotel || "",
+        city: hotel.city || "",
+        country: hotel.country || "",
+        checkin: hotel.checkin || "",
+        checkout: hotel.checkout || "",
+        nights: Number(hotel.nights) || 0,
+        price_per_night: Number(hotel.price_per_night) || 0,
+        price_total: Number(hotel.price_total) || 0,
+        usual_price_per_night: Number(hotel.usual_price_per_night) || 0,
+        discount_pct: Number(hotel.discount_pct) || 0
+      }
+    };
+  }
+  if (kind === "award") {
+    const award = findCurrentByKey("award", key);
+    if (!award) return null;
+    const isHotelAward = award.kind === "hotel";
+    return {
+      key,
+      kind,
+      saved_at: nowIso,
+      saved_price: Number(award.points) || 0,
+      note: "",
+      link: award.cash_url || award.url || "",
+      snapshot: {
+        award_kind: award.kind || "flight",
+        hotel: award.hotel || "",
+        city: award.city || "",
+        country: award.country || "",
+        origin: award.origin || "",
+        destination: award.destination || "",
+        destination_city: award.destination_city || "",
+        destination_country: award.destination_country || "",
+        depart_date: award.depart_date || "",
+        return_date: award.return_date || "",
+        checkin: award.checkin || "",
+        checkout: award.checkout || "",
+        nights: Number(award.nights) || 0,
+        program_name: award.program_name || award.program || "",
+        cabin_label: award.cabin_label || "",
+        points: Number(award.points) || 0,
+        points_per_night: Number(award.points_per_night) || 0,
+        cash_usd: Number(award.cash_usd) || 0,
+        cpp: Number(award.cpp) || 0,
+        url: award.url || "",
+        cash_url: award.cash_url || "",
+        bonus_pct: Number(award.bonus_pct) || 0,
+        is_hotel_award: isHotelAward
+      }
+    };
+  }
+  return null;
+}
+
+function toggleSaved(kind, key) {
+  const index = savedItems.findIndex((item) => item.key === key);
+  if (index >= 0) {
+    savedItems.splice(index, 1);
+  } else {
+    const record = makeSavedRecord(kind, key);
+    if (record) savedItems.unshift(record);
+  }
+  saveSaved();
+  renderDeals();
+  renderHotels();
+  renderAwards();
+  renderSaved();
+}
+
+function savedEmptyState(title, text) {
+  return (
+    '<div class="empty">' +
+      '<div class="empty-icon" aria-hidden="true">' +
+        '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.2L5 21V4.5a1 1 0 0 1 1-1z"/>' +
+        '</svg>' +
+      '</div>' +
+      '<h3>' + esc(title) + '</h3>' +
+      '<p>' + esc(text) + '</p>' +
+    '</div>'
+  );
+}
+
+function savedHistoryEntries(key) {
+  const all = state.price_history && typeof state.price_history === "object" ? state.price_history : {};
+  const item = all[key];
+  const entries = item && Array.isArray(item.entries) ? item.entries.slice() : [];
+  entries.sort((a, b) => String(a && a.at || "").localeCompare(String(b && b.at || "")));
+  return entries;
+}
+
+function savedPriceLabel(kind, value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  if (kind === "award") return formatPoints(n) + " " + plural(n, "поинт", "поинта", "поинтов");
+  return formatMoney(n);
+}
+
+function renderSaved() {
+  const items = savedItems.slice().sort((a, b) => String(b.saved_at || "").localeCompare(String(a.saved_at || "")));
+  savedCountEl.textContent = items.length
+    ? items.length + " " + plural(items.length, "предложение", "предложения", "предложений")
+    : "Пусто";
+  if (!items.length) {
+    savedListEl.innerHTML = savedEmptyState(
+      "Пока ничего не сохранено",
+      "Нажмите «Сохранить» на перелёте, отеле или award-варианте — он появится здесь вместе с заметкой, ссылкой и историей цены."
+    );
+    return;
+  }
+
+  savedListEl.innerHTML = items.map((item) => {
+    const kind = item.kind;
+    const snap = item.snapshot || {};
+    const current = findCurrentByKey(kind, item.key);
+    const entries = savedHistoryEntries(item.key);
+    const savedPrice = Number(item.saved_price) || 0;
+    const savedAt = String(item.saved_at || "");
+
+    let currentPrice = null;
+    if (current) {
+      if (kind === "flight") currentPrice = Number(current.price_usd);
+      else if (kind === "hotel") currentPrice = Number(current.price_per_night);
+      else if (kind === "award") currentPrice = Number(current.points);
+    }
+    if (!Number.isFinite(currentPrice)) currentPrice = null;
+
+    let comparePrice = currentPrice;
+    if (comparePrice == null) {
+      const later = entries.filter((entry) => entry && String(entry.at || "") > savedAt);
+      if (later.length) comparePrice = Number(later[later.length - 1].price);
+    }
+    if (comparePrice == null || !Number.isFinite(comparePrice)) comparePrice = savedPrice;
+
+    const dropPct = savedPrice > 0 ? ((savedPrice - comparePrice) / savedPrice) * 100 : 0;
+    const isDrop = dropPct >= 0.5;
+    const isUp = dropPct <= -0.5;
+
+    const badges = [
+      '<span class="badge origin">' + esc(kind === "flight" ? "Перелёт" : kind === "hotel" ? "Отель" : "За поинты") + '</span>'
+    ];
+    if (kind === "award") {
+      badges.push('<span class="badge region">' + esc(snap.program_name || "Партнёр") + '</span>');
+    }
+    if (isDrop) {
+      const pct = Math.abs(dropPct).toFixed(dropPct >= 10 ? 0 : 1);
+      badges.push('<span class="badge saved-drop">' + (kind === "award" ? 'Поинтов меньше на ' : 'Цена упала на ') + esc(pct) + '%</span>');
+    } else if (isUp) {
+      const pct = Math.abs(dropPct).toFixed(Math.abs(dropPct) >= 10 ? 0 : 1);
+      badges.push('<span class="badge saved-up">' + (kind === "award" ? 'Поинтов больше на ' : 'Цена выросла на ') + esc(pct) + '%</span>');
+    } else {
+      badges.push('<span class="badge region">Цена без изменений</span>');
+    }
+    if (!current) badges.push('<span class="badge warn">Нет в текущем скане</span>');
+
+    let title = "";
+    let stats = "";
+    if (kind === "flight") {
+      const origin = current ? current.origin : snap.origin;
+      const destination = current ? current.destination : snap.destination;
+      const city = current ? (current.destination_city || current.destination) : (snap.destination_city || snap.destination);
+      const country = current ? current.destination_country : snap.destination_country;
+      const dep = current ? current.depart_date : snap.depart_date;
+      const ret = current ? current.return_date : snap.return_date;
+      const nights = Number(current ? current.nights : snap.nights) || 0;
+      const airline = current ? current.airline : snap.airline;
+      title = '<div class="route">' + esc(origin || "") + '<span class="arrow">→</span>' + esc(destination || "") + '</div>' +
+        '<div class="dest">' + esc(city || "") + (country && country !== city ? ", " + esc(country) : "") + '</div>';
+      stats =
+        '<div><span class="label">Даты</span><span class="value">' + esc(formatDate(dep)) + ' – ' + esc(formatDate(ret)) + ' · ' + esc(nights) + ' ' + esc(plural(nights, "ночь", "ночи", "ночей")) + '</span></div>' +
+        '<div><span class="label">Авиакомпания</span><span class="value">' + esc(airline || "не указана") + '</span></div>' +
+        '<div><span class="label">Сейчас</span><span class="value">' + esc(currentPrice != null ? formatMoney(currentPrice) : "нет в скане") + '</span></div>' +
+        '<div><span class="label">Сохранено</span><span class="value">' + esc(formatMoney(savedPrice)) + '</span></div>';
+    } else if (kind === "hotel") {
+      const name = current ? current.hotel : snap.hotel;
+      const city = current ? current.city : snap.city;
+      const country = current ? current.country : snap.country;
+      const checkin = current ? current.checkin : snap.checkin;
+      const checkout = current ? current.checkout : snap.checkout;
+      const nights = Number(current ? current.nights : snap.nights) || 0;
+      const totalNow = current ? current.price_total : null;
+      const totalSaved = Number(snap.price_total) || 0;
+      title = '<h3 class="hotel-name">' + esc(name || "Отель") + '</h3>' +
+        '<div class="hotel-location">' + esc(city || "") + (country && country !== city ? ", " + esc(country) : "") + '</div>';
+      stats =
+        '<div><span class="label">Даты</span><span class="value">' + esc(formatDate(checkin)) + ' – ' + esc(formatDate(checkout)) + ' · ' + esc(nights) + ' ' + esc(plural(nights, "ночь", "ночи", "ночей")) + '</span></div>' +
+        '<div><span class="label">За срок сейчас</span><span class="value">' + esc(totalNow != null ? formatMoney(totalNow) : "нет в скане") + '</span></div>' +
+        '<div><span class="label">Сейчас за ночь</span><span class="value">' + esc(currentPrice != null ? formatMoney(currentPrice) : "—") + '</span></div>' +
+        '<div><span class="label">Сохранено</span><span class="value">' + esc(formatMoney(savedPrice)) + '/ночь' + (totalSaved ? ' · ' + esc(formatMoney(totalSaved)) : '') + '</span></div>';
+    } else {
+      const isHotelAward = snap.is_hotel_award || snap.award_kind === "hotel";
+      const program = current ? (current.program_name || current.program) : snap.program_name;
+      if (isHotelAward) {
+        const name = current ? current.hotel : snap.hotel;
+        const city = current ? current.city : snap.city;
+        const country = current ? current.country : snap.country;
+        const checkin = current ? current.checkin : snap.checkin;
+        const checkout = current ? current.checkout : snap.checkout;
+        title = '<h3 class="hotel-name">' + esc(name || "Отель") + '</h3>' +
+          '<div class="hotel-location">' + esc(city || "") + (country && country !== city ? ", " + esc(country) : "") + '</div>';
+        stats =
+          '<div><span class="label">Даты</span><span class="value">' + esc(formatDate(checkin)) + ' – ' + esc(formatDate(checkout)) + '</span></div>' +
+          '<div><span class="label">Программа</span><span class="value">' + esc(program || "Партнёр") + '</span></div>' +
+          '<div><span class="label">Сейчас поинтов</span><span class="value">' + esc(currentPrice != null ? formatPoints(currentPrice) : "нет в скане") + '</span></div>' +
+          '<div><span class="label">Сохранено поинтов</span><span class="value">' + esc(formatPoints(savedPrice)) + '</span></div>';
+      } else {
+        const origin = current ? current.origin : snap.origin;
+        const destination = current ? current.destination : snap.destination;
+        const city = current ? (current.destination_city || current.destination) : (snap.destination_city || snap.destination);
+        const country = current ? current.destination_country : snap.destination_country;
+        const dep = current ? current.depart_date : snap.depart_date;
+        const ret = current ? current.return_date : snap.return_date;
+        title = '<div class="route">' + esc(origin || "") + '<span class="arrow">→</span>' + esc(destination || "") + '</div>' +
+          '<div class="dest">' + esc(city || "") + (country && country !== city ? ", " + esc(country) : "") + '</div>';
+        stats =
+          '<div><span class="label">Даты</span><span class="value">' + esc(formatDate(dep)) + ' – ' + esc(formatDate(ret)) + '</span></div>' +
+          '<div><span class="label">Программа</span><span class="value">' + esc(program || "Партнёр") + '</span></div>' +
+          '<div><span class="label">Сейчас поинтов</span><span class="value">' + esc(currentPrice != null ? formatPoints(currentPrice) : "нет в скане") + '</span></div>' +
+          '<div><span class="label">Сохранено поинтов</span><span class="value">' + esc(formatPoints(savedPrice)) + '</span></div>';
+      }
+    }
+
+    const historyParts = [
+      "Сохранено " + formatLocal(savedAt) + ": " + savedPriceLabel(kind, savedPrice)
+    ];
+    entries.slice(-5).forEach((entry) => {
+      if (!entry || String(entry.at || "") === savedAt) return;
+      historyParts.push(formatLocal(entry.at) + ": " + savedPriceLabel(kind, entry.price));
+    });
+    const link = item.link || "";
+    const note = item.note || "";
+    return (
+      '<article class="deal saved-card" data-saved-item="' + esc(item.key) + '">' +
+        '<div class="deal-top">' +
+          '<div class="badges">' + badges.join("") + '</div>' +
+          '<div class="price-wrap">' +
+            '<div class="price">' + esc(kind === "award" ? formatPoints(comparePrice) : formatMoney(comparePrice)) + '</div>' +
+            '<div class="price-note">' + esc(kind === "award" ? "поинтов сейчас" : "цена сейчас") + '</div>' +
+          '</div>' +
+        '</div>' +
+        title +
+        '<div class="saved-stats">' + stats + '</div>' +
+        '<div class="history-line">История цены: ' + esc(historyParts.join(" · ")) + '</div>' +
+        '<div class="saved-fields">' +
+          '<label>Заметка<textarea class="saved-input" data-saved-note="' + esc(item.key) + '" placeholder="Например: позвонить в отель или проверить багаж">' + esc(note) + '</textarea></label>' +
+          '<label>Ссылка' +
+            '<span class="saved-link-row">' +
+              '<input class="saved-input" type="url" data-saved-link="' + esc(item.key) + '" value="' + esc(link) + '" placeholder="https://…">' +
+              '<a class="btn-link" href="' + safeUrl(link) + '" target="_blank" rel="noopener">Открыть ссылку ↗</a>' +
+            '</span>' +
+          '</label>' +
+          '<div class="actions">' +
+            '<button class="saved-remove" type="button" data-remove-saved="' + esc(item.key) + '">Удалить из сохранённых</button>' +
+          '</div>' +
+        '</div>' +
+      '</article>'
+    );
+  }).join("");
 }
 
 async function getText(path) {
@@ -613,6 +1004,7 @@ function renderDeals() {
     const sources = (Array.isArray(deal.sources) && deal.sources.length ? deal.sources : [deal.source]).filter(Boolean);
     const booking = deal.booking_url || deal.url || "";
     const sourceUrl = deal.url || "";
+    const savedKey = flightHistoryKey(deal);
     const badges = [];
     if (deal.mistake) badges.push('<span class="badge mistake">Mistake / Error fare</span>');
     badges.push('<span class="badge region">' + esc(regionLabel(deal.region)) + '</span>');
@@ -653,6 +1045,7 @@ function renderDeals() {
             (sourceUrl && sourceUrl !== booking
               ? '<a class="ghost-link" href="' + safeUrl(sourceUrl) + '" target="_blank" rel="noopener">Источник ↗</a>'
               : "") +
+            savedButtonHtml("flight", savedKey) +
           '</div>' +
         '</div>' +
         (sources.length > 1 ? '<div class="sources-line">Найдено в: ' + esc(sources.join(", ")) + '</div>' : "") +
@@ -725,6 +1118,7 @@ function renderHotels() {
     const discount = Number(hotel.discount_pct) || 0;
     const sources = (Array.isArray(hotel.sources) && hotel.sources.length ? hotel.sources : [hotel.source]).filter(Boolean);
     const url = hotel.url || "";
+    const savedKey = hotelHistoryKey(hotel);
     const label = hotel.label || (discount >= 30 ? "GREAT DEAL" : "DEAL");
     return (
       '<article class="deal hotel-card">' +
@@ -769,6 +1163,7 @@ function renderHotels() {
           '</div>' +
           '<div class="actions">' +
             (url ? '<a class="btn-link" href="' + safeUrl(url) + '" target="_blank" rel="noopener">Открыть отель ↗</a>' : "") +
+            savedButtonHtml("hotel", savedKey) +
           '</div>' +
         '</div>' +
         (sources.length > 1 ? '<div class="sources-line">Найдено в: ' + esc(sources.join(", ")) + '</div>' : "") +
@@ -899,6 +1294,7 @@ function renderAwards() {
       : "";
     const cashUrl = item.cash_url || "";
     const programUrl = item.url || "";
+    const savedKey = awardHistoryKey(item);
     return (
       '<article class="deal award-card' + (bonusPct > 0 ? ' award-bonus' : '') + '">' +
         '<div class="deal-top">' +
@@ -917,6 +1313,7 @@ function renderAwards() {
           '<div class="actions">' +
             (programUrl ? '<a class="btn-link" href="' + safeUrl(programUrl) + '" target="_blank" rel="noopener">Проверить у партнёра ↗</a>' : "") +
             (cashUrl ? '<a class="ghost-link" href="' + safeUrl(cashUrl) + '" target="_blank" rel="noopener">Кэш-цена ↗</a>' : "") +
+            savedButtonHtml("award", savedKey) +
           '</div>' +
         '</div>' +
       '</article>'
@@ -1001,6 +1398,7 @@ function renderAll() {
   renderDeals();
   renderHotels();
   renderAwards();
+  renderSaved();
   renderSources();
   renderHotelSources();
   renderAwardSources();
@@ -1034,10 +1432,14 @@ async function loadData() {
       awards: Array.isArray(parsed.awards) ? parsed.awards : [],
       award_bonuses: Array.isArray(parsed.award_bonuses) ? parsed.award_bonuses : [],
       award_sources: Array.isArray(parsed.award_sources) ? parsed.award_sources : [],
+      price_history: parsed.price_history && typeof parsed.price_history === "object" ? parsed.price_history : {},
       last_run: parsed.last_run || null
     };
   } else {
-    state = { deals: [], sources: [], hotels: [], hotel_sources: [], awards: [], award_bonuses: [], award_sources: [], last_run: null };
+    state = {
+      deals: [], sources: [], hotels: [], hotel_sources: [], awards: [],
+      award_bonuses: [], award_sources: [], price_history: {}, last_run: null
+    };
   }
   renderAll();
 }
@@ -1070,6 +1472,49 @@ if (chasePointsInput) {
     renderAwards();
   });
 }
+
+document.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!target || !target.closest) return;
+  const saveButton = target.closest("[data-save-kind]");
+  if (saveButton) {
+    toggleSaved(saveButton.dataset.saveKind, saveButton.dataset.saveKey);
+    return;
+  }
+  const removeButton = target.closest("[data-remove-saved]");
+  if (removeButton) {
+    const key = removeButton.dataset.removeSaved;
+    savedItems = savedItems.filter((item) => item.key !== key);
+    saveSaved();
+    renderDeals();
+    renderHotels();
+    renderAwards();
+    renderSaved();
+  }
+});
+
+document.addEventListener("input", (event) => {
+  const target = event.target;
+  if (!target || !target.matches) return;
+  if (target.matches("[data-saved-note]")) {
+    const item = savedItemByKey(target.dataset.savedNote);
+    if (item) {
+      item.note = target.value;
+      saveSaved();
+    }
+    return;
+  }
+  if (target.matches("[data-saved-link]")) {
+    const item = savedItemByKey(target.dataset.savedLink);
+    if (item) {
+      item.link = target.value.trim();
+      saveSaved();
+      const row = target.closest(".saved-link-row");
+      const anchor = row ? row.querySelector("a.btn-link") : null;
+      if (anchor) anchor.href = /^https?:\/\//i.test(item.link) ? item.link : "#";
+    }
+  }
+});
 
 document.querySelectorAll(".seg").forEach((button) => {
   button.addEventListener("click", () => {
@@ -1110,6 +1555,7 @@ renderAwardSources();
 renderDeals();
 renderHotels();
 renderAwards();
+renderSaved();
 loadData();
 </script>
 </body>
