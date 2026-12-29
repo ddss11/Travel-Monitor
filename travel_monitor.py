@@ -1377,6 +1377,8 @@ def browser_get(url, params=None, timeout=30):
                 referer=True,
                 cookie_store=True,
             )
+        if params:
+            params = {str(key): str(value) for key, value in params.items()}
         response = PRIMP_CLIENT.get(url, params=params)
         return response.text
     except Exception as exc:
@@ -1636,10 +1638,18 @@ def fetch_google_hotels(dest, checkin, checkout, state):
         base_ts = extract_google_hotel_ts(page)
         if base_ts:
             cache[dest["city"]] = base_ts
+        else:
+            print(
+                f"[warn] Google Hotels {dest['city']}: ts не найден "
+                f"(len={len(page or '')}, has_ts={'ts=' in (page or '')}, "
+                f"has_deal={'less than usual' in (page or '')})",
+                flush=True,
+            )
     if not base_ts:
         return []
     ts = set_google_hotel_ts_dates(base_ts, checkin, checkout)
     if not ts:
+        print(f"[warn] Google Hotels {dest['city']}: не удалось подставить даты в ts", flush=True)
         return []
     params = {
         "q": query,
