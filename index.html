@@ -373,7 +373,9 @@ const SOURCE_DEFS = [
   { name: "Thrifty Traveler", url: "https://thriftytraveler.com/" },
   { name: "Going", url: "https://www.going.com/" },
   { name: "Jack's Flight Club", url: "https://jacksflightclub.com/" },
-  { name: "Travelzoo", url: "https://www.travelzoo.com/" }
+  { name: "Travelzoo", url: "https://www.travelzoo.com/" },
+  { name: "X (Twitter)", url: "https://x.com/SecretFlying" },
+  { name: "Facebook-группы", url: "https://www.facebook.com/groups/flight.deals.cheap.tickets/" }
 ];
 
 const REGION_LABELS = {
@@ -954,7 +956,9 @@ function renderSources() {
     const status = item && item.status ? item.status : "not_run";
     const dotClass = status === "ok" ? "ok" : status === "error" ? "err" : status === "empty" ? "empty" : "";
     let note = item && item.note ? item.note : "нет данных";
-    if (item && item.status === "ok" && item.found) note = item.found + " " + plural(item.found, "пост", "поста", "постов");
+    if (item && item.status === "ok" && item.found && def.name !== "X (Twitter)" && def.name !== "Facebook-группы") {
+      note = item.found + " " + plural(item.found, "пост", "поста", "постов");
+    }
     return (
       '<div class="source">' +
         '<span class="source-dot ' + dotClass + '"></span>' +

@@ -118,6 +118,8 @@ SOURCE_NAMES = [
     "Going",
     "Jack's Flight Club",
     "Travelzoo",
+    "X (Twitter)",
+    "Facebook-группы",
 ]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -156,6 +158,30 @@ def http_get(url, timeout=25, retries=0, headers=None):
             if attempt < retries:
                 time.sleep(2 + attempt * 2)
     print(f"[warn] не удалось получить {url}: {last}", flush=True)
+    return None
+
+
+def http_post_json(url, payload, timeout=60, retries=0):
+    body = json.dumps(payload).encode("utf-8")
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "User-Agent": UA,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except Exception as exc:
+            last = exc
+            if attempt < retries:
+                time.sleep(2 + attempt * 2)
+    print(f"[warn] не удалось отправить {url.split('?')[0]}: {last}", flush=True)
     return None
 
 
@@ -806,6 +832,213 @@ FEEDS = [
     ("Travelzoo", ["https://www.travelzoo.com/feed/"]),
 ]
 
+X_ACCOUNTS = [
+    "SecretFlying",
+    "TheFlightDeal",
+    "FareDealAlert",
+    "thriftytraveler",
+    "Travelzoo",
+    "travelhacked",
+]
+
+FACEBOOK_GROUPS = [
+    (
+        "Flight Deals - Cheap airline tickets!",
+        "https://www.facebook.com/groups/flight.deals.cheap.tickets/",
+    ),
+    (
+        "Travel Deals! Flight Deals, Hotel Deals, Cruise Deals",
+        "https://www.facebook.com/groups/travel.deals.flight.deals.hotel.deals/",
+    ),
+    (
+        "Секреты Экономии в США",
+        "https://www.facebook.com/groups/tips.to.save.money/",
+    ),
+]
+
+SOCIAL_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+SOCIAL_SOURCES = {"X (Twitter)", "Facebook-группы"}
+SOCIAL_HOSTS = (
+    "x.com/",
+    "twitter.com/",
+    "facebook.com/",
+    "fb.com/",
+    "fb.watch/",
+    "instagram.com/",
+)
+
+
+def parse_social_dt(value):
+    dt = parse_dt(value)
+    if dt:
+        return dt
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%a %b %d %H:%M:%S %z %Y", "%a %b %d %H:%M:%S %Y"):
+        try:
+            parsed = datetime.strptime(text, fmt)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except Exception:
+            continue
+    return None
+
+
+def apify_token():
+    return (os.environ.get("APIFY_TOKEN") or "").strip()
+
+
+def apify_dataset_items(actor, payload, timeout=240):
+    token = apify_token()
+    if not token:
+        return []
+    url = (
+        f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
+        f"?token={urllib.parse.quote(token, safe='')}"
+    )
+    try:
+        text = http_post_json(url, payload, timeout=timeout)
+    except Exception as exc:
+        print(f"[warn] Apify {actor}: {exc}", flush=True)
+        return []
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except Exception as exc:
+        print(f"[warn] Apify {actor}: json {exc}", flush=True)
+        return []
+    if isinstance(data, dict):
+        error = data.get("error")
+        if error:
+            print(f"[warn] Apify {actor}: {str(error)[:180]}", flush=True)
+        return []
+    return data if isinstance(data, list) else []
+
+
+def social_external_link(text, fallback=""):
+    for match in SOCIAL_URL_RE.findall(text or ""):
+        url = match.rstrip(".,);!?")
+        low = url.lower()
+        if any(
+            host in low
+            for host in (
+                "x.com/",
+                "twitter.com/",
+                "t.co/",
+                "facebook.com/",
+                "fb.com/",
+                "fb.watch/",
+                "instagram.com/",
+            )
+        ):
+            continue
+        return url
+    return fallback or ""
+
+
+def fetch_x():
+    """X (Twitter) через Apify: нужен секрет APIFY_TOKEN, без него источник молча пропускается."""
+    if not apify_token():
+        return []
+    payload = {"twitterHandles": X_ACCOUNTS, "maxItems": 30, "sort": "Latest"}
+    data = apify_dataset_items("apidojo~tweet-scraper", payload, timeout=240)
+    out = []
+    seen = set()
+    for tweet in data or []:
+        if not isinstance(tweet, dict):
+            continue
+        body = strip_html(tweet.get("text") or tweet.get("fullText") or "")
+        card = tweet.get("card") or {}
+        if isinstance(card, dict):
+            extra = " ".join(
+                str(card.get(key) or "") for key in ("title", "description")
+            ).strip()
+            if extra:
+                body = f"{body} {extra}".strip()
+        post_url = tweet.get("url") or tweet.get("twitterUrl") or ""
+        published = parse_social_dt(tweet.get("createdAt") or tweet.get("created_at"))
+        if not body or not post_url or published is None:
+            continue
+        link = social_external_link(body, post_url)
+        key = post_url or link
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "title": body[:140],
+                "link": link,
+                "text": body,
+                "published": published,
+                "extra": {},
+            }
+        )
+    return out
+
+
+def fetch_facebook_groups():
+    """Публичные Facebook-группы через Apify; без APIFY_TOKEN источник пропускается."""
+    if not apify_token():
+        return []
+    payload = {
+        "startUrls": [{"url": url} for _, url in FACEBOOK_GROUPS],
+        "resultsLimit": 10,
+        "viewOption": "CHRONOLOGICAL",
+        "onlyPostsNewerThan": "1 day",
+    }
+    data = apify_dataset_items("apify~facebook-groups-scraper", payload, timeout=240)
+    out = []
+    seen = set()
+    for post in data or []:
+        if not isinstance(post, dict):
+            continue
+        text = strip_html(post.get("text") or "")
+        preview = " ".join(
+            part
+            for part in (
+                str(post.get("previewTitle") or "").strip(),
+                str(post.get("previewDescription") or "").strip(),
+            )
+            if part
+        )
+        post_title = strip_html(post.get("title") or "")
+        body = " ".join(part for part in (post_title, text, preview) if part).strip()
+        post_url = post.get("url") or ""
+        published = parse_social_dt(post.get("time"))
+        if not body or not post_url or published is None:
+            continue
+        external = ""
+        raw_link = post.get("link")
+        if isinstance(raw_link, str) and raw_link.startswith("http"):
+            external = raw_link
+        if not external:
+            action = post.get("actionLink")
+            if isinstance(action, dict):
+                candidate = action.get("url") or ""
+                if isinstance(candidate, str) and candidate.startswith("http"):
+                    external = candidate
+        if not external:
+            external = social_external_link(body, post_url)
+        if "facebook.com" in external.lower():
+            external = post_url
+        key = post_url or external
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "title": (text or post_title or preview)[:140],
+                "link": external or post_url,
+                "text": body,
+                "published": published,
+                "extra": {},
+            }
+        )
+    return out
+
 
 def init_source_status():
     return {
@@ -825,8 +1058,20 @@ def collect_raw(now, source_status):
         ("Going", fetch_going),
         ("Jack's Flight Club", fetch_jacksflightclub),
         ("Skyscanner", fetch_skyscanner),
+        ("X (Twitter)", fetch_x),
+        ("Facebook-группы", fetch_facebook_groups),
     ]
     for name, fetcher in source_fetchers:
+        if name in ("X (Twitter)", "Facebook-группы") and not apify_token():
+            source_status[name] = {
+                "name": name,
+                "status": "not_run",
+                "found": 0,
+                "note": "нет APIFY_TOKEN — пропущено",
+            }
+            print(f"[info] {name}: пропущено (нет APIFY_TOKEN)", flush=True)
+            write_summary(f"- {name}: пропущено (нет APIFY_TOKEN)")
+            continue
         try:
             got = fetcher() or []
         except Exception as exc:
@@ -835,13 +1080,20 @@ def collect_raw(now, source_status):
             source_status[name] = {"name": name, "status": "error", "found": 0, "note": str(exc)[:120]}
         if name not in source_status or source_status[name]["status"] not in ("error",):
             if got:
-                source_status[name] = {"name": name, "status": "ok", "found": len(got), "note": f"{len(got)} постов"}
+                note = f"{len(got)} постов"
+                if name == "X (Twitter)":
+                    note = f"{len(got)} постов · {len(X_ACCOUNTS)} аккаунтов"
+                elif name == "Facebook-группы":
+                    note = f"{len(got)} постов · {len(FACEBOOK_GROUPS)} групп"
+                source_status[name] = {"name": name, "status": "ok", "found": len(got), "note": note}
             else:
                 note = "нет свежих постов"
                 if name in ("Going", "Jack's Flight Club"):
                     note = "публичная лента без предложений"
                 elif name == "Skyscanner":
                     note = "антибот-проверка или нет данных"
+                elif name in ("X (Twitter)", "Facebook-группы"):
+                    note = "нет свежих постов за 24 ч (Apify)"
                 source_status[name] = {"name": name, "status": "empty", "found": 0, "note": note}
         print(f"[info] {name}: {len(got)} постов", flush=True)
         write_summary(f"- {name}: {len(got)} постов")
@@ -1198,8 +1450,16 @@ def evaluate_item(row, now, local_now, source_status):
         if extract_price_usd(blob_hint) is None:
             return None
 
-    raw_html = get_article(link)
-    article_text = strip_html(raw_html)[:MAX_ARTICLE_CHARS] if raw_html else text_hint
+    is_social = row.get("source") in SOCIAL_SOURCES
+    if is_social and any(host in link.lower() for host in SOCIAL_HOSTS):
+        raw_html = ""
+    else:
+        raw_html = get_article(link)
+    fetched_text = strip_html(raw_html)[:MAX_ARTICLE_CHARS] if raw_html else ""
+    if is_social:
+        article_text = (text_hint + " " + fetched_text).strip() if fetched_text else text_hint
+    else:
+        article_text = fetched_text if raw_html else text_hint
     if not article_text and not extra.get("prebuilt"):
         return None
     if published is None:

@@ -105,6 +105,18 @@
    "name": "Travelzoo",
    "note": "ожидает первого запуска",
    "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "X (Twitter)",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Facebook-группы",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
   }
  ],
  "telegram_chat_id": "",

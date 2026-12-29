@@ -46,6 +46,20 @@ Google Flights Explore, Skyscanner, Secret Flying, The Flight Deal, FareDealAler
 Thrifty Traveler, Going, Jack's Flight Club, Travelzoo. Недоступные источники
 пропускаются молча; их статус виден внизу спейса.
 
+**X (Twitter):** аккаунты @SecretFlying, @TheFlightDeal, @FareDealAlert, @thriftytraveler,
+@Travelzoo и @travelhacked читаются через Apify (`apidojo/tweet-scraper`).
+
+**Facebook-группы:** Flight Deals - Cheap airline tickets!, Travel Deals! Flight Deals,
+Hotel Deals, Cruise Deals и Секреты Экономии в США читаются через Apify
+(`apify/facebook-groups-scraper`), только свежие посты за последние 24 часа.
+
+Оба источника используют секрет `APIFY_TOKEN`: добавьте его в
+Settings → Secrets and variables → Actions (токен берётся в Apify Console →
+Settings → API & Integrations; бесплатный тариф Apify ограничен по числу запусков и
+результатов — для ежедневного скана нужен активный план). Если токена нет, источники
+молча пропускаются и не мешают остальным. Повторы из X и Facebook объединяются с уже
+найденными предложениями: остаётся лучшая цена и ссылка, источники суммируются.
+
 ## Источники отелей
 
 Google Hotels, Booking.com, Expedia, Hotels.com. Недоступные источники пропускаются
@@ -70,9 +84,10 @@ Actions → «Travel monitor» → Run workflow. Кнопка «Проверит
   Чтобы данные были видны в веб-спейсе, репозиторий должен быть **публичным**
   (Settings → General → Visibility → Public). Если оставить приватным, сам мониторинг
   и GitHub Actions работать будут, но веб-страница не сможет прочитать ветку `data`.
-- Секреты Telegram не переносятся между репозиториями. Добавь в
+- Секреты Telegram и Apify не переносятся между репозиториями. Добавь в
   Settings → Secrets and variables → Actions этого репозитория `TELEGRAM_BOT_TOKEN`
-  (и при необходимости `TELEGRAM_CHAT_ID`), иначе отчёт уйдёт fallback-issue в GitHub.
+  (и при необходимости `TELEGRAM_CHAT_ID`), иначе отчёт уйдёт fallback-issue в GitHub,
+  а также `APIFY_TOKEN`, если нужны источники X и Facebook-групп.
 
 
 ## Зависимости
