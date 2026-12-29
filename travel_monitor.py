@@ -1445,14 +1445,23 @@ def _b64url_encode(data):
 def extract_google_hotel_ts(html_text):
     if not html_text:
         return None
-    for match in re.finditer(r"ts(?:=|%3D)([A-Za-z0-9_\-]+)", html_text):
-        candidate = match.group(1)
+    candidates = re.findall(r"ts(?:=|%3D)([A-Za-z0-9_\-]+)", html_text)
+    for candidate in candidates:
         try:
             data = _b64url_decode(candidate)
-            if len(_find_date_fields(data)) >= 2:
+            fields = _find_date_fields(data)
+            if len(fields) >= 2:
                 return candidate
         except Exception:
             continue
+    if candidates:
+        sample = []
+        for candidate in candidates[:3]:
+            try:
+                sample.append((len(candidate), len(_b64url_decode(candidate)), len(_find_date_fields(_b64url_decode(candidate)))))
+            except Exception as exc:
+                sample.append((len(candidate), f"decode error: {exc}"))
+        print(f"[warn] Google Hotels: ts candidates={len(candidates)}, sample={sample}", flush=True)
     return None
 
 
@@ -1683,6 +1692,14 @@ def fetch_booking_hotels(dest, checkin, checkout):
     page = browser_get(url, params)
     if not page:
         return []
+    if dest.get("city") == "Cancún":
+        print(
+            f"[debug] Booking {dest['city']}: len={len(page)}, "
+            f"card={'data-testid=\"property-card\"' in page}, "
+            f"current={'Current price' in page}, "
+            f"captcha={'captcha' in page.lower()}",
+            flush=True,
+        )
     items = parse_booking_html(page, (checkout - checkin).days, dest["city"])
     fallback = url + "?" + urllib.parse.urlencode(params)
     for item in items:
@@ -1702,6 +1719,14 @@ def fetch_ota_hotels(source, base_url, dest, checkin, checkout):
     page = browser_get(base_url, params)
     if not page:
         return []
+    if dest.get("city") == "Cancún":
+        print(
+            f"[debug] {source} {dest['city']}: len={len(page)}, "
+            f"lodging={'data-stid=\"lodging-card-responsive\"' in page}, "
+            f"nightly={'nightly' in page}, "
+            f"blocked={'captcha' in page.lower() or 'access denied' in page.lower()}",
+            flush=True,
+        )
     items = parse_ota_html(page, source, (checkout - checkin).days, dest["city"])
     fallback = base_url + "?" + urllib.parse.urlencode(params)
     for item in items:
