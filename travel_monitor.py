@@ -1746,30 +1746,73 @@ def parse_google_hotel_providers(html_text):
     return out
 
 
+CITY_ENTITY_RE = re.compile(r"0x[0-9a-f]{16}:0x[0-9a-f]{16}")
+
+
+def extract_google_city_entity(html_text):
+    match = CITY_ENTITY_RE.search(html_text or "")
+    return match.group(0) if match else ""
+
+
+def extract_google_city_name(html_text, fallback):
+    match = re.search(r"Search for accommodations in (.+?) - Google hotels", html_text or "", re.I)
+    if match:
+        return html.unescape(strip_html(match.group(1)))
+    return fallback
+
+
+def build_google_hotel_ts(entity, city_name, checkin, checkout):
+    """Собирает protobuf-параметр ts для Google Hotels с нужными датами."""
+    city_bytes = (city_name or "").encode("utf-8")
+    entity_string = (
+        b"2%" + entity.encode("ascii") + b":" + _encode_varint(len(city_bytes)) + city_bytes
+    )
+    inner = b"\x12" + _encode_varint(len(entity_string)) + entity_string
+    f1 = b"\x0a" + _encode_varint(len(inner)) + inner
+
+    def date_field(day):
+        return (
+            b"\x08" + _encode_varint(day.year)
+            + b"\x10" + _encode_varint(day.month)
+            + b"\x18" + _encode_varint(day.day)
+        )
+
+    d1 = date_field(checkin)
+    d2 = date_field(checkout)
+    nested = b"\x0a" + _encode_varint(len(d1)) + d1 + b"\x12" + _encode_varint(len(d2)) + d2 + b"\x18\x01"
+    f2 = (
+        b"\x12" + _encode_varint(2 + len(nested) + 4)
+        + b"\x12" + _encode_varint(len(nested)) + nested
+        + b"\x32\x02\x10\x00"
+    )
+    f5 = b"\x2a\x07\x0a\x05\x3a\x03USD"
+    f3 = b"\x1a" + _encode_varint(len(f1) + len(f2) + len(f5)) + f1 + f2 + f5
+    data = bytes([8, 1, 0x12, 10, 0x0a, 2, 8, 3, 0x0a, 2, 8, 3, 0x10, 0]) + f3
+    return _b64url_encode(data)
+
+
 def fetch_google_hotels(dest, checkin, checkout, state):
     query = f"hotels in {dest['search']}"
     cache = state.setdefault("hotel_ts_cache", {})
-    base_ts = cache.get(dest["city"])
-    if not base_ts:
+    cached = cache.get(dest["city"])
+    if isinstance(cached, dict) and cached.get("entity"):
+        entity = cached["entity"]
+        city_name = cached.get("name") or dest["city"]
+    else:
         page = browser_get(
             "https://www.google.com/travel/search",
             {"q": query, "hl": "en", "curr": "USD", "gl": "US"},
         )
-        base_ts = extract_google_hotel_ts(page)
-        if base_ts:
-            cache[dest["city"]] = base_ts
+        entity = extract_google_city_entity(page)
+        city_name = extract_google_city_name(page, dest["city"])
+        if entity:
+            cache[dest["city"]] = {"entity": entity, "name": city_name}
         else:
-            print(
-                f"[warn] Google Hotels {dest['city']}: ts не найден "
-                f"(len={len(page or '')}, has_ts={'ts=' in (page or '')}, "
-                f"has_deal={'less than usual' in (page or '')})",
-                flush=True,
-            )
-    if not base_ts:
-        return []
-    ts = set_google_hotel_ts_dates(base_ts, checkin, checkout)
+            print(f"[warn] Google Hotels {dest['city']}: не найден entity города", flush=True)
+            return []
+    ts = build_google_hotel_ts(entity, city_name, checkin, checkout)
     if not ts:
-        print(f"[warn] Google Hotels {dest['city']}: не удалось подставить даты в ts", flush=True)
+        print(f"[warn] Google Hotels {dest['city']}: не удалось собрать ts", flush=True)
         return []
     params = {
         "q": query,
