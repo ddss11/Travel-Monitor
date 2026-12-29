@@ -66,6 +66,7 @@ HOTEL_HISTORY_MAX = 15
 HOTEL_WINDOW_NIGHTS = 7
 HOTEL_GUESTS = 2
 HOTEL_TIME_BUDGET = 480
+MAX_HOTEL_DETAILS_PER_CITY = 4
 
 HOTEL_SOURCE_NAMES = ["Google Hotels", "Booking.com", "Expedia", "Hotels.com"]
 
@@ -1681,6 +1682,64 @@ def _google_hotels_url(params):
     return "https://www.google.com/travel/search?" + urllib.parse.urlencode(params)
 
 
+def google_hotel_prices_url(item_url):
+    if not item_url:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(item_url)
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        params["ap"] = ["MAC6AQZwcmljZXM"]  # вкладка «Цены» в карточке Google Hotels
+        query = urllib.parse.urlencode(params, doseq=True)
+        return urllib.parse.urlunparse(parsed._replace(query=query))
+    except Exception:
+        return ""
+
+
+def parse_google_hotel_providers(html_text):
+    """Достаёт живые цены Booking.com / Expedia / Hotels.com из вкладки «Цены» Google Hotels."""
+    out = {}
+    if not html_text:
+        return out
+    chunks = re.split(r"<a\s", html_text, flags=re.I)
+    for chunk in chunks:
+        if "pcurl=" not in chunk:
+            continue
+        m_url = re.search(r"pcurl=([^&\"']+)", chunk)
+        if not m_url:
+            continue
+        raw_url = html.unescape(m_url.group(1))
+        actual_url = urllib.parse.unquote(raw_url)
+        if actual_url.startswith("http%3A") or actual_url.startswith("https%3A"):
+            actual_url = urllib.parse.unquote(actual_url)
+        host = urllib.parse.urlparse(actual_url).netloc.lower()
+        if "booking.com" in host:
+            source = "Booking.com"
+        elif "expedia." in host:
+            source = "Expedia"
+        elif "hotels.com" in host:
+            source = "Hotels.com"
+        else:
+            continue
+        m_price = re.search(r'class="nDkDDb"[^>]*>\s*\$([\d,]+(?:\.\d+)?)', chunk)
+        if not m_price:
+            m_price = re.search(r'class="QoBrxc"[^>]*>.*?\$([\d,]+(?:\.\d+)?)', chunk, re.S)
+        if not m_price:
+            continue
+        price = to_num(m_price.group(1))
+        if not price or price < 15:
+            continue
+        old = out.get(source)
+        if old is None or price < old["price_per_night"]:
+            out[source] = {
+                "name": "",
+                "price_per_night": float(price),
+                "price_total": float(price) * HOTEL_WINDOW_NIGHTS,
+                "url": actual_url,
+                "source": source,
+            }
+    return out
+
+
 def fetch_google_hotels(dest, checkin, checkout, state):
     query = f"hotels in {dest['search']}"
     cache = state.setdefault("hotel_ts_cache", {})
@@ -1872,14 +1931,6 @@ def scan_hotels(now, local_now, state):
     errors = {name: 0 for name in HOTEL_SOURCE_NAMES}
     checkin, checkout = hotel_window(local_now.date())
     nights = (checkout - checkin).days
-    history = state.get("hotel_history")
-    if not isinstance(history, dict):
-        history = {}
-    history_snapshot = {
-        key: list(values)
-        for key, values in history.items()
-        if isinstance(values, list) and values
-    }
     observations = {}
     deals = []
     deadline = time.time() + HOTEL_TIME_BUDGET
@@ -1890,81 +1941,77 @@ def scan_hotels(now, local_now, state):
             partial = True
             break
 
-        per_dest = {
-            "Google Hotels": [],
-            "Booking.com": [],
-            "Expedia": [],
-            "Hotels.com": [],
-        }
-        fetchers = {
-            "Google Hotels": lambda: fetch_google_hotels(dest, checkin, checkout, state),
-            "Booking.com": lambda: fetch_booking_hotels(dest, checkin, checkout),
-            "Expedia": lambda: fetch_ota_hotels(
-                "Expedia", "https://www.expedia.com/Hotel-Search", dest, checkin, checkout
-            ),
-            "Hotels.com": lambda: fetch_ota_hotels(
-                "Hotels.com", "https://www.hotels.com/Hotel-Search", dest, checkin, checkout
-            ),
-        }
-        for source in HOTEL_SOURCE_NAMES:
+        google_items = []
+        try:
+            google_items = fetch_google_hotels(dest, checkin, checkout, state) or []
+            status["Google Hotels"]["found"] += len(google_items)
+        except Exception as exc:
+            errors["Google Hotels"] += 1
+            print(f"[warn] отели Google Hotels / {dest['city']}: {exc}", flush=True)
+
+        google_items.sort(
+            key=lambda item: (
+                -float(item.get("discount_pct") or 0),
+                float(item.get("price_per_night") or 1e9),
+            )
+        )
+        checked = google_items[:MAX_HOTEL_DETAILS_PER_CITY]
+        rest = google_items[MAX_HOTEL_DETAILS_PER_CITY:]
+
+        for item in checked:
             if time.time() > deadline:
                 partial = True
                 break
-            try:
-                items = fetchers[source]() or []
-                status[source]["found"] += len(items)
-                per_dest[source] = items
-            except Exception as exc:
-                errors[source] += 1
-                print(f"[warn] отели {source} / {dest['city']}: {exc}", flush=True)
-
-        local_deals = []
-        for item in per_dest["Google Hotels"]:
             deal = make_hotel_deal(
                 item, dest, checkin, checkout, nights, now,
                 item.get("usual_price_per_night"),
                 "Google Hotels: обычная цена",
             )
-            if deal:
-                local_deals.append(deal)
-            key = hotel_history_key(dest["city"], item["name"], checkin, checkout)
-            observations.setdefault(key, []).append(item["price_per_night"])
-
-        for source in ("Booking.com", "Expedia", "Hotels.com"):
-            for item in per_dest[source]:
-                key = hotel_history_key(dest["city"], item["name"], checkin, checkout)
-                observations.setdefault(key, []).append(item["price_per_night"])
-                best_index = -1
-                best_score = 0.0
-                for index, deal in enumerate(local_deals):
-                    score = hotel_match_score(item["name"], deal["hotel"], dest["city"])
-                    if score > best_score:
-                        best_score = score
-                        best_index = index
-                if best_index >= 0 and best_score >= 0.62:
-                    deal = local_deals[best_index]
-                    if source not in deal["sources"]:
-                        deal["sources"] = sorted(set(deal["sources"] + [source]))
-                    if item["price_per_night"] < deal["price_per_night"]:
-                        deal["price_per_night"] = round(item["price_per_night"], 2)
-                        deal["price_total"] = round(item["price_per_night"] * nights, 2)
-                        deal["url"] = item.get("url") or deal["url"]
-                        deal["source"] = source
-                        deal["price_source"] = source
-                    discount = round((1.0 - deal["price_per_night"] / deal["usual_price_per_night"]) * 100)
-                    deal["discount_pct"] = discount
-                    deal["label"] = "GREAT DEAL" if discount >= 30 else "DEAL"
-                else:
-                    history_prices = history_snapshot.get(key) or []
-                    if len(history_prices) >= 3:
-                        usual = statistics.median(history_prices)
-                        deal = make_hotel_deal(
-                            item, dest, checkin, checkout, nights, now, usual,
-                            "средняя цена за прошлые проверки",
+            if not deal:
+                continue
+            key = hotel_history_key(dest["city"], deal["hotel"], checkin, checkout)
+            deal["key"] = key
+            price_observations = [item["price_per_night"]]
+            try:
+                detail_url = google_hotel_prices_url(item.get("url"))
+                if detail_url:
+                    page = browser_get(detail_url)
+                    providers = parse_google_hotel_providers(page)
+                    for source, provider in providers.items():
+                        status[source]["found"] += 1
+                        price_observations.append(provider["price_per_night"])
+                        if source not in deal["sources"]:
+                            deal["sources"] = sorted(set(deal["sources"] + [source]))
+                        if provider["price_per_night"] < deal["price_per_night"]:
+                            deal["price_per_night"] = round(provider["price_per_night"], 2)
+                            deal["price_total"] = round(provider["price_per_night"] * nights, 2)
+                            deal["url"] = provider.get("url") or deal["url"]
+                            deal["source"] = source
+                            deal["price_source"] = source
+                        discount = round(
+                            (1.0 - deal["price_per_night"] / deal["usual_price_per_night"]) * 100
                         )
-                        if deal:
-                            local_deals.append(deal)
-        deals.extend(local_deals)
+                        deal["discount_pct"] = discount
+                        deal["label"] = "GREAT DEAL" if discount >= 30 else "DEAL"
+            except Exception as exc:
+                errors["Google Hotels"] += 1
+                print(f"[warn] цены отеля {deal['hotel']}: {exc}", flush=True)
+            observations.setdefault(key, []).extend(price_observations)
+            if deal["discount_pct"] >= MIN_HOTEL_DISCOUNT_PCT:
+                deals.append(deal)
+
+        for item in rest:
+            deal = make_hotel_deal(
+                item, dest, checkin, checkout, nights, now,
+                item.get("usual_price_per_night"),
+                "Google Hotels: обычная цена",
+            )
+            if not deal:
+                continue
+            key = hotel_history_key(dest["city"], deal["hotel"], checkin, checkout)
+            deal["key"] = key
+            observations.setdefault(key, []).append(item["price_per_night"])
+            deals.append(deal)
 
     # Один отель — одна карточка; источники объединяем, цену берём минимальную.
     merged = {}
@@ -1987,35 +2034,38 @@ def scan_hotels(now, local_now, state):
         key=lambda item: (-item["discount_pct"], item["price_per_night"]),
     )[:MAX_HOTEL_DEALS]
 
-    for key, values in observations.items():
-        arr = history.get(key)
-        if not isinstance(arr, list):
-            arr = []
-        for value in values:
-            if value and value > 0:
-                arr.append(round(float(value), 2))
-        history[key] = arr[-HOTEL_HISTORY_MAX:]
-    if len(history) > 800:
-        for key in list(history.keys())[:-800]:
-            history.pop(key, None)
-    state["hotel_history"] = history
-
     for name in HOTEL_SOURCE_NAMES:
         found = status[name]["found"]
-        if errors[name] and found == 0:
-            status[name] = {
-                "name": name,
-                "status": "error",
-                "found": 0,
-                "note": "источник недоступен",
-            }
-        elif found > 0:
-            note = f"{found} вариантов" + (" · частично" if errors[name] else "")
-            status[name] = {"name": name, "status": "ok", "found": found, "note": note}
-        elif partial:
-            status[name] = {"name": name, "status": "empty", "found": 0, "note": "частичный скан"}
+        if name == "Google Hotels":
+            if errors[name] and found == 0:
+                status[name] = {
+                    "name": name,
+                    "status": "error",
+                    "found": 0,
+                    "note": "источник недоступен",
+                }
+            elif found > 0:
+                note = f"{found} вариантов" + (" · частично" if errors[name] else "")
+                status[name] = {"name": name, "status": "ok", "found": found, "note": note}
+            elif partial:
+                status[name] = {"name": name, "status": "empty", "found": 0, "note": "частичный скан"}
+            else:
+                status[name] = {"name": name, "status": "empty", "found": 0, "note": "нет данных"}
         else:
-            status[name] = {"name": name, "status": "empty", "found": 0, "note": "нет данных"}
+            if found > 0:
+                status[name] = {
+                    "name": name,
+                    "status": "ok",
+                    "found": found,
+                    "note": f"{found} предложений (через Google Hotels)",
+                }
+            else:
+                status[name] = {
+                    "name": name,
+                    "status": "empty",
+                    "found": 0,
+                    "note": "нет цен в Google Hotels",
+                }
 
     return result, status
 
