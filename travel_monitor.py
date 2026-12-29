@@ -1356,6 +1356,19 @@ def dedupe_deals(deals):
 # --------------------------------------------------------------------------
 
 PRIMP_CLIENT = None
+WARMED_DOMAINS = set()
+
+
+def warm_up_domain(url):
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc
+    if not host or host in WARMED_DOMAINS:
+        return
+    WARMED_DOMAINS.add(host)
+    try:
+        browser_get(f"{parsed.scheme}://{host}/", None)
+    except Exception:
+        pass
 
 HOTEL_STOP_WORDS = {
     "hotel", "resort", "spa", "the", "and", "by", "all", "inclusive", "adults", "only",
@@ -1462,6 +1475,10 @@ def extract_google_hotel_ts(html_text):
             except Exception as exc:
                 sample.append((len(candidate), f"decode error: {exc}"))
         print(f"[warn] Google Hotels: ts candidates={len(candidates)}, sample={sample}", flush=True)
+    else:
+        idx = html_text.find("ts=")
+        if idx >= 0:
+            print(f"[warn] Google Hotels: ts= found but regex empty: {html_text[max(0, idx - 60):idx + 160]!r}", flush=True)
     return None
 
 
@@ -1681,6 +1698,7 @@ def fetch_google_hotels(dest, checkin, checkout, state):
 
 def fetch_booking_hotels(dest, checkin, checkout):
     url = "https://www.booking.com/searchresults.en-us.html"
+    warm_up_domain(url)
     params = {
         "ss": dest["search"],
         "checkin": checkin.isoformat(),
@@ -1697,7 +1715,7 @@ def fetch_booking_hotels(dest, checkin, checkout):
             f"[debug] Booking {dest['city']}: len={len(page)}, "
             f"card={'data-testid=\"property-card\"' in page}, "
             f"current={'Current price' in page}, "
-            f"captcha={'captcha' in page.lower()}",
+            f"captcha={'captcha' in page.lower()}, head={strip_html(page)[:220]!r}",
             flush=True,
         )
     items = parse_booking_html(page, (checkout - checkin).days, dest["city"])
@@ -1709,6 +1727,7 @@ def fetch_booking_hotels(dest, checkin, checkout):
 
 
 def fetch_ota_hotels(source, base_url, dest, checkin, checkout):
+    warm_up_domain(base_url)
     params = {
         "destination": dest["search"],
         "startDate": checkin.isoformat(),
@@ -1724,7 +1743,8 @@ def fetch_ota_hotels(source, base_url, dest, checkin, checkout):
             f"[debug] {source} {dest['city']}: len={len(page)}, "
             f"lodging={'data-stid=\"lodging-card-responsive\"' in page}, "
             f"nightly={'nightly' in page}, "
-            f"blocked={'captcha' in page.lower() or 'access denied' in page.lower()}",
+            f"blocked={'captcha' in page.lower() or 'access denied' in page.lower()}, "
+            f"head={strip_html(page)[:180]!r}",
             flush=True,
         )
     items = parse_ota_html(page, source, (checkout - checkin).days, dest["city"])
