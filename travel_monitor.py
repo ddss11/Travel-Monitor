@@ -1,0 +1,2368 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Мониторинг путешествий: дешёвые перелёты туда-обратно из MCO / MIA.
+
+Запускается по расписанию около 9:00 America/New_York, собирает свежие
+предложения за последние 24 часа, проверяет цену вживую через Google Flights
+(если доступен пакет fast-flights) или на странице источника, отбрасывает
+неактуальное и пишет в state/travel.json только то, что прошло фильтр.
+
+Ничего не бронирует и не оплачивает.
+"""
+
+import base64
+import html
+import json
+import os
+import re
+import statistics
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+
+try:
+    from zoneinfo import ZoneInfo
+
+    TZ = ZoneInfo("America/New_York")
+except Exception:  # на случай, если в системе нет tzdata
+    TZ = timezone(timedelta(hours=-5))
+
+# --------------------------------------------------------------------------
+# Настройки
+# --------------------------------------------------------------------------
+
+DEFAULT_THRESHOLDS = {
+    "us": 150,
+    "caribbean_latam": 250,
+    "europe": 450,
+}
+
+# Максимальные цены, которые вообще сохраняем в спейс (чтобы пороги в интерфейсе
+# можно было поднимать без перезапуска скана). В отчёт попадает только то, что
+# проходит DEFAULT_THRESHOLDS, либо mistake/error fare.
+MAX_CAPS = {
+    "us": 320,
+    "caribbean_latam": 560,
+    "europe": 1000,
+}
+
+MISTAKE_CAP = 1600
+WINDOW_HOURS = 24
+SEEN_TTL_DAYS = 30
+PRICE_DROP_REPEAT = 0.95
+MAX_DEALS = 60
+MAX_ARTICLE_CHARS = 16000
+
+MIN_HOTEL_DISCOUNT_PCT = 20
+MAX_HOTEL_DEALS = 40
+HOTEL_HISTORY_MAX = 15
+HOTEL_WINDOW_NIGHTS = 7
+HOTEL_GUESTS = 2
+HOTEL_TIME_BUDGET = 480
+
+HOTEL_SOURCE_NAMES = ["Google Hotels", "Booking.com", "Expedia", "Hotels.com"]
+
+HOTEL_REGION_LABELS = {
+    "caribbean": "Карибы",
+    "mexico": "Мексика",
+    "europe": "Европа",
+    "us": "США",
+}
+
+HOTEL_DESTINATIONS = [
+    {"city": "Cancún", "country": "Mexico", "region": "mexico", "search": "Cancun"},
+    {"city": "Riviera Maya", "country": "Mexico", "region": "mexico", "search": "Playa del Carmen"},
+    {"city": "Los Cabos", "country": "Mexico", "region": "mexico", "search": "Los Cabos"},
+    {"city": "Mexico City", "country": "Mexico", "region": "mexico", "search": "Mexico City"},
+    {"city": "Punta Cana", "country": "Dominican Republic", "region": "caribbean", "search": "Punta Cana"},
+    {"city": "Montego Bay", "country": "Jamaica", "region": "caribbean", "search": "Montego Bay"},
+    {"city": "San Juan", "country": "Puerto Rico", "region": "caribbean", "search": "San Juan"},
+    {"city": "London", "country": "United Kingdom", "region": "europe", "search": "London"},
+    {"city": "Paris", "country": "France", "region": "europe", "search": "Paris"},
+    {"city": "Barcelona", "country": "Spain", "region": "europe", "search": "Barcelona"},
+    {"city": "Rome", "country": "Italy", "region": "europe", "search": "Rome"},
+    {"city": "Lisbon", "country": "Portugal", "region": "europe", "search": "Lisbon"},
+    {"city": "Amsterdam", "country": "Netherlands", "region": "europe", "search": "Amsterdam"},
+    {"city": "New York", "country": "USA", "region": "us", "search": "New York"},
+    {"city": "Las Vegas", "country": "USA", "region": "us", "search": "Las Vegas"},
+    {"city": "Miami", "country": "USA", "region": "us", "search": "Miami"},
+]
+
+REGION_LABELS = {
+    "us": "США",
+    "caribbean_latam": "Карибы / Латинская Америка",
+    "europe": "Европа",
+}
+
+ORIGIN_CITIES = {"MCO": "Orlando", "MIA": "Miami"}
+ALLOWED_REGIONS = {"us", "caribbean_latam", "europe"}
+
+SOURCE_NAMES = [
+    "Google Flights Explore",
+    "Skyscanner",
+    "Secret Flying",
+    "The Flight Deal",
+    "FareDealAlert",
+    "Thrifty Traveler",
+    "Going",
+    "Jack's Flight Club",
+    "Travelzoo",
+]
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_PATH = os.path.join(BASE_DIR, "state", "travel.json")
+REPORT_DIR = os.path.join(BASE_DIR, "reports")
+REPORT_PATH = os.path.join(REPORT_DIR, "travel_latest.md")
+
+# --------------------------------------------------------------------------
+# HTTP
+# --------------------------------------------------------------------------
+
+UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+)
+
+
+def http_get(url, timeout=25, retries=0, headers=None):
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            hdrs = {
+                "User-Agent": UA,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Accept-Encoding": "identity",
+                "Connection": "close",
+            }
+            if headers:
+                hdrs.update(headers)
+            req = urllib.request.Request(url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except Exception as exc:
+            last = exc
+            if attempt < retries:
+                time.sleep(2 + attempt * 2)
+    print(f"[warn] не удалось получить {url}: {last}", flush=True)
+    return None
+
+
+def write_summary(text):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text.rstrip() + "\n")
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Текст, даты, цены
+# --------------------------------------------------------------------------
+
+
+def strip_html(text):
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", text or "", flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_dt(value):
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        dt = parsedate_to_datetime(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        pass
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def to_num(value):
+    try:
+        return float(str(value).replace(",", "").replace("$", "").strip())
+    except Exception:
+        return None
+
+
+def extract_price_usd(text):
+    """Достаёт цену и переводит распространённые валюты в USD для первичного фильтра."""
+    text = text or ""
+    # Сначала валюты с явным кодом, чтобы «$178 CAD» не превратилось в $178 USD.
+    patterns = [
+        (r"(?:CA\$|CAD\s*\$?|\$)\s*([\d,]+(?:\.\d+)?)\s*CAD\b", 0.73),
+        (r"(?:€|EUR)\s*([\d.,]+)", 1.08),
+        (r"([\d.,]+)\s*EUR\b", 1.08),
+        (r"(?:£|GBP)\s*([\d.,]+)", 1.27),
+        (r"([\d.,]+)\s*GBP\b", 1.27),
+        (r"\bUSD\s*\$?\s*([\d,]+(?:\.\d+)?)", 1.0),
+        (r"(?:US\$|\$)\s*([\d,]+(?:\.\d+)?)", 1.0),
+        (r"([\d,]+(?:\.\d+)?)\s*USD\b", 1.0),
+    ]
+    for pattern, rate in patterns:
+        match = re.search(pattern, text, re.I)
+        if not match:
+            continue
+        value = to_num(match.group(1))
+        if value and value > 10:
+            return value * rate
+    return None
+
+
+MONTHS = {
+    "january": 1, "jan": 1,
+    "february": 2, "feb": 2,
+    "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "may": 5,
+    "june": 6, "jun": 6,
+    "july": 7, "jul": 7,
+    "august": 8, "aug": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10,
+    "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+}
+
+MONTH_NAMES = "|".join(sorted(MONTHS.keys(), key=len, reverse=True))
+
+
+def _safe_date(year, month, day):
+    try:
+        return date(int(year), int(month), int(day))
+    except Exception:
+        return None
+
+
+def _infer_year(month, day, now_date, published=None):
+    base = published.year if published else now_date.year
+    candidate = _safe_date(base, month, day)
+    if candidate and candidate < now_date:
+        candidate = _safe_date(base + 1, month, day)
+    return candidate
+
+
+def parse_date_range(snippet, now_date, published=None):
+    """Ищет конкретный диапазон дат в коротком фрагменте."""
+    text = (snippet or "").replace("\u00a0", " ")
+    text = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", text, flags=re.I)
+
+    # ISO-даты (например, параметры Skyscanner)
+    iso = re.findall(r"\b(20\d{2})-(\d{2})-(\d{2})\b", text)
+    if len(iso) >= 2:
+        d1 = _safe_date(*iso[0])
+        d2 = _safe_date(*iso[1])
+        if d1 and d2 and d2 > d1:
+            return d1, d2
+
+    # April 21 - 28, 2027
+    m = re.search(
+        rf"\b({MONTH_NAMES})\s+(\d{{1,2}})\s*(?:-|–|—|to|and)\s*(\d{{1,2}})(?:,)?\s*(20\d{{2}})\b",
+        text,
+        re.I,
+    )
+    if m:
+        month = MONTHS[m.group(1).lower()]
+        year = int(m.group(4))
+        d1 = _safe_date(year, month, m.group(2))
+        d2 = _safe_date(year, month, m.group(3))
+        if d1 and d2 and d2 > d1:
+            return d1, d2
+
+    # April 21, 2027 - April 28, 2027
+    m = re.search(
+        rf"\b({MONTH_NAMES})\s+(\d{{1,2}})(?:,)?\s*(20\d{{2}})\s*(?:-|–|—|to)\s*"
+        rf"({MONTH_NAMES})\s+(\d{{1,2}})(?:,)?\s*(20\d{{2}})\b",
+        text,
+        re.I,
+    )
+    if m:
+        d1 = _safe_date(m.group(3), MONTHS[m.group(1).lower()], m.group(2))
+        d2 = _safe_date(m.group(6), MONTHS[m.group(4).lower()], m.group(5))
+        if d1 and d2 and d2 > d1:
+            return d1, d2
+
+    # 21 - 28 April 2027
+    m = re.search(
+        rf"\b(\d{{1,2}})\s*(?:-|–|—|to)\s*(\d{{1,2}})\s+({MONTH_NAMES})(?:,)?\s*(20\d{{2}})?\b",
+        text,
+        re.I,
+    )
+    if m:
+        month = MONTHS[m.group(3).lower()]
+        year = int(m.group(4)) if m.group(4) else (published.year if published else now_date.year)
+        d1 = _safe_date(year, month, m.group(1))
+        d2 = _safe_date(year, month, m.group(2))
+        if d1 and d2 and d2 > d1:
+            if not m.group(4) and d1 < now_date:
+                d1 = _safe_date(year + 1, month, m.group(1))
+                d2 = _safe_date(year + 1, month, m.group(2))
+            if d1 and d2 and d2 > d1:
+                return d1, d2
+
+    # 21 April - 28 April 2027
+    m = re.search(
+        rf"\b(\d{{1,2}})\s+({MONTH_NAMES})(?:,)?\s*(20\d{{2}})?\s*(?:-|–|—|to)\s*"
+        rf"(\d{{1,2}})\s+({MONTH_NAMES})(?:,)?\s*(20\d{{2}})?\b",
+        text,
+        re.I,
+    )
+    if m:
+        year = int(m.group(6) or m.group(3) or (published.year if published else now_date.year))
+        d1 = _safe_date(year, MONTHS[m.group(2).lower()], m.group(1))
+        d2 = _safe_date(year, MONTHS[m.group(5).lower()], m.group(4))
+        if d1 and d2 and d2 > d1:
+            if not (m.group(6) or m.group(3)) and d1 < now_date:
+                d1 = _safe_date(year + 1, MONTHS[m.group(2).lower()], m.group(1))
+                d2 = _safe_date(year + 1, MONTHS[m.group(5).lower()], m.group(4))
+            if d1 and d2 and d2 > d1:
+                return d1, d2
+
+    return None, None
+
+
+def parse_dates_from_text(text, now_date, published=None):
+    if not text:
+        return None, None
+    # Сначала ищем блок Sample Travel Date — он есть у The Flight Deal / FareDealAlert.
+    m = re.search(r"Sample\s+Travel\s+Date:?\s*(.{0,320})", text, re.I | re.S)
+    if m:
+        d1, d2 = parse_date_range(m.group(1), now_date, published)
+        if d1 and d2:
+            return d1, d2
+    # Затем — первый конкретный диапазон в тексте.
+    d1, d2 = parse_date_range(text, now_date, published)
+    return d1, d2
+
+
+def parse_published_from_html(raw_html, article_text, url=""):
+    if raw_html:
+        m = re.search(
+            r'<meta[^>]+(?:property|name)=["\'](?:article:published_time|pubdate|datePublished)["\'][^>]+content=["\']([^"\']+)',
+            raw_html,
+            re.I,
+        )
+        if m:
+            dt = parse_dt(m.group(1))
+            if dt:
+                return dt
+        m = re.search(r'<time[^>]+datetime=["\']([^"\']+)', raw_html, re.I)
+        if m:
+            dt = parse_dt(m.group(1))
+            if dt:
+                return dt
+    if article_text:
+        m = re.search(rf"\b({MONTH_NAMES})\s+(\d{{1,2}}),?\s+(20\d{{2}})\b", article_text, re.I)
+        if m:
+            try:
+                d = date(int(m.group(3)), MONTHS[m.group(1).lower()], int(m.group(2)))
+                return datetime(d.year, d.month, d.day, 12, 0, tzinfo=timezone.utc)
+            except Exception:
+                pass
+    # /2026/12/28/ в URL
+    m = re.search(r"/(20\d{2})/(\d{1,2})/(\d{1,2})/", url or "")
+    if m:
+        d = _safe_date(m.group(1), m.group(2), m.group(3))
+        if d:
+            return datetime(d.year, d.month, d.day, 12, 0, tzinfo=timezone.utc)
+    return None
+
+
+# --------------------------------------------------------------------------
+# Аэропорты и регионы
+# --------------------------------------------------------------------------
+
+AIRPORT_META = {}
+
+
+def _add(code, city, country, region):
+    AIRPORT_META[code] = {"city": city, "country": country, "region": region}
+
+
+# США
+for _code, _city in [
+    ("MCO", "Orlando"), ("MIA", "Miami"), ("FLL", "Fort Lauderdale"), ("PBI", "West Palm Beach"),
+    ("TPA", "Tampa"), ("JAX", "Jacksonville"), ("RSW", "Fort Myers"), ("JFK", "New York"),
+    ("LGA", "New York"), ("EWR", "Newark"), ("BOS", "Boston"), ("PHL", "Philadelphia"),
+    ("DCA", "Washington"), ("IAD", "Washington"), ("BWI", "Baltimore"), ("ATL", "Atlanta"),
+    ("ORD", "Chicago"), ("MDW", "Chicago"), ("DFW", "Dallas"), ("DAL", "Dallas"),
+    ("IAH", "Houston"), ("HOU", "Houston"), ("DEN", "Denver"), ("LAX", "Los Angeles"),
+    ("SNA", "Santa Ana"), ("SAN", "San Diego"), ("SFO", "San Francisco"), ("OAK", "Oakland"),
+    ("SJC", "San Jose"), ("SEA", "Seattle"), ("PDX", "Portland"), ("LAS", "Las Vegas"),
+    ("PHX", "Phoenix"), ("SLC", "Salt Lake City"), ("MSP", "Minneapolis"), ("DTW", "Detroit"),
+    ("CLT", "Charlotte"), ("RDU", "Raleigh"), ("BNA", "Nashville"), ("MSY", "New Orleans"),
+    ("AUS", "Austin"), ("SAT", "San Antonio"), ("MCI", "Kansas City"), ("STL", "St. Louis"),
+    ("IND", "Indianapolis"), ("CMH", "Columbus"), ("PIT", "Pittsburgh"), ("BUF", "Buffalo"),
+    ("ROC", "Rochester"), ("SYR", "Syracuse"), ("ALB", "Albany"), ("BDL", "Hartford"),
+    ("PVD", "Providence"), ("RIC", "Richmond"), ("ORF", "Norfolk"), ("CHS", "Charleston"),
+    ("SAV", "Savannah"), ("HNL", "Honolulu"), ("OGG", "Kahului"), ("KOA", "Kona"),
+    ("LIH", "Lihue"), ("ANC", "Anchorage"), ("ABQ", "Albuquerque"), ("BOI", "Boise"),
+    ("OKC", "Oklahoma City"), ("TUL", "Tulsa"), ("OMA", "Omaha"), ("DSM", "Des Moines"),
+    ("MKE", "Milwaukee"), ("CLE", "Cleveland"), ("CVG", "Cincinnati"), ("LOU", "Louisville"),
+    ("MEM", "Memphis"), ("BHM", "Birmingham"), ("JAN", "Jackson"), ("LIT", "Little Rock"),
+    ("ELP", "El Paso"), ("TUS", "Tucson"), ("RNO", "Reno"), ("SMF", "Sacramento"),
+    ("SJU", "San Juan"), ("STT", "St. Thomas"), ("STX", "St. Croix"),
+]:
+    _add(_code, _city, "USA", "us")
+
+# Пуэрто-Рико и Виргинские острова — Карибы по смыслу порога, хотя это США.
+_add("SJU", "San Juan", "Puerto Rico", "caribbean_latam")
+_add("STT", "St. Thomas", "US Virgin Islands", "caribbean_latam")
+_add("STX", "St. Croix", "US Virgin Islands", "caribbean_latam")
+
+# Карибы и Латинская Америка
+for _code, _city, _country in [
+    ("CUN", "Cancún", "Mexico"), ("MEX", "Mexico City", "Mexico"), ("GDL", "Guadalajara", "Mexico"),
+    ("PVR", "Puerto Vallarta", "Mexico"), ("SJD", "Los Cabos", "Mexico"), ("MTY", "Monterrey", "Mexico"),
+    ("TIJ", "Tijuana", "Mexico"), ("MID", "Mérida", "Mexico"), ("OAX", "Oaxaca", "Mexico"),
+    ("HAV", "Havana", "Cuba"), ("VRA", "Varadero", "Cuba"), ("MBJ", "Montego Bay", "Jamaica"),
+    ("KIN", "Kingston", "Jamaica"), ("PUJ", "Punta Cana", "Dominican Republic"),
+    ("SDQ", "Santo Domingo", "Dominican Republic"), ("STI", "Santiago", "Dominican Republic"),
+    ("POP", "Puerto Plata", "Dominican Republic"), ("NAS", "Nassau", "Bahamas"),
+    ("AUA", "Aruba", "Aruba"), ("CUR", "Curaçao", "Curaçao"), ("BON", "Bonaire", "Bonaire"),
+    ("SXM", "St. Maarten", "St. Maarten"), ("ANU", "Antigua", "Antigua and Barbuda"),
+    ("BGI", "Barbados", "Barbados"), ("POS", "Port of Spain", "Trinidad and Tobago"),
+    ("GND", "Grenada", "Grenada"), ("SVD", "St. Vincent", "St. Vincent"),
+    ("UVF", "St. Lucia", "St. Lucia"), ("DOM", "Dominica", "Dominica"),
+    ("SKB", "St. Kitts", "St. Kitts"), ("BZE", "Belize City", "Belize"),
+    ("RTB", "Roatán", "Honduras"), ("SJO", "San José", "Costa Rica"), ("LIR", "Liberia", "Costa Rica"),
+    ("PTY", "Panama City", "Panama"), ("GUA", "Guatemala City", "Guatemala"),
+    ("SAL", "San Salvador", "El Salvador"), ("TGU", "Tegucigalpa", "Honduras"),
+    ("MGA", "Managua", "Nicaragua"), ("BOG", "Bogotá", "Colombia"), ("MDE", "Medellín", "Colombia"),
+    ("CTG", "Cartagena", "Colombia"), ("CLO", "Cali", "Colombia"), ("LIM", "Lima", "Peru"),
+    ("CUZ", "Cusco", "Peru"), ("UIO", "Quito", "Ecuador"), ("GYE", "Guayaquil", "Ecuador"),
+    ("CCS", "Caracas", "Venezuela"), ("MVD", "Montevideo", "Uruguay"), ("EZE", "Buenos Aires", "Argentina"),
+    ("AEP", "Buenos Aires", "Argentina"), ("SCL", "Santiago", "Chile"), ("GRU", "São Paulo", "Brazil"),
+    ("GIG", "Rio de Janeiro", "Brazil"), ("BSB", "Brasília", "Brazil"), ("SSA", "Salvador", "Brazil"),
+    ("REC", "Recife", "Brazil"), ("FOR", "Fortaleza", "Brazil"), ("MAO", "Manaus", "Brazil"),
+    ("CNF", "Belo Horizonte", "Brazil"), ("POA", "Porto Alegre", "Brazil"), ("CWB", "Curitiba", "Brazil"),
+    ("FLN", "Florianópolis", "Brazil"), ("GYN", "Goiânia", "Brazil"), ("VVI", "Santa Cruz", "Bolivia"),
+    ("LPB", "La Paz", "Bolivia"), ("ASU", "Asunción", "Paraguay"),
+]:
+    _add(_code, _city, _country, "caribbean_latam")
+
+# Европа
+for _code, _city, _country in [
+    ("LHR", "London", "United Kingdom"), ("LGW", "London", "United Kingdom"),
+    ("STN", "London", "United Kingdom"), ("LTN", "London", "United Kingdom"),
+    ("LCY", "London", "United Kingdom"), ("MAN", "Manchester", "United Kingdom"),
+    ("EDI", "Edinburgh", "United Kingdom"), ("GLA", "Glasgow", "United Kingdom"),
+    ("BHX", "Birmingham", "United Kingdom"), ("DUB", "Dublin", "Ireland"),
+    ("SNN", "Shannon", "Ireland"), ("ORK", "Cork", "Ireland"),
+    ("CDG", "Paris", "France"), ("ORY", "Paris", "France"), ("NCE", "Nice", "France"),
+    ("LYS", "Lyon", "France"), ("MRS", "Marseille", "France"), ("TLS", "Toulouse", "France"),
+    ("BOD", "Bordeaux", "France"), ("NTE", "Nantes", "France"),
+    ("AMS", "Amsterdam", "Netherlands"), ("BRU", "Brussels", "Belgium"), ("LUX", "Luxembourg", "Luxembourg"),
+    ("FRA", "Frankfurt", "Germany"), ("MUC", "Munich", "Germany"), ("BER", "Berlin", "Germany"),
+    ("DUS", "Düsseldorf", "Germany"), ("HAM", "Hamburg", "Germany"), ("CGN", "Cologne", "Germany"),
+    ("STR", "Stuttgart", "Germany"), ("ZRH", "Zurich", "Switzerland"), ("GVA", "Geneva", "Switzerland"),
+    ("VIE", "Vienna", "Austria"), ("PRG", "Prague", "Czechia"), ("BUD", "Budapest", "Hungary"),
+    ("WAW", "Warsaw", "Poland"), ("KRK", "Krakow", "Poland"), ("GDN", "Gdansk", "Poland"),
+    ("CPH", "Copenhagen", "Denmark"), ("ARN", "Stockholm", "Sweden"), ("OSL", "Oslo", "Norway"),
+    ("HEL", "Helsinki", "Finland"), ("KEF", "Reykjavik", "Iceland"),
+    ("MAD", "Madrid", "Spain"), ("BCN", "Barcelona", "Spain"), ("AGP", "Malaga", "Spain"),
+    ("PMI", "Palma de Mallorca", "Spain"), ("VLC", "Valencia", "Spain"), ("SVQ", "Seville", "Spain"),
+    ("BIO", "Bilbao", "Spain"), ("LIS", "Lisbon", "Portugal"), ("OPO", "Porto", "Portugal"),
+    ("FAO", "Faro", "Portugal"), ("FCO", "Rome", "Italy"), ("MXP", "Milan", "Italy"),
+    ("LIN", "Milan", "Italy"), ("BGY", "Milan", "Italy"), ("VCE", "Venice", "Italy"),
+    ("NAP", "Naples", "Italy"), ("BLQ", "Bologna", "Italy"), ("FLR", "Florence", "Italy"),
+    ("PSA", "Pisa", "Italy"), ("CTA", "Catania", "Italy"), ("PMO", "Palermo", "Italy"),
+    ("ATH", "Athens", "Greece"), ("SKG", "Thessaloniki", "Greece"), ("HER", "Crete", "Greece"),
+    ("CHQ", "Chania", "Greece"), ("RHO", "Rhodes", "Greece"), ("CFU", "Corfu", "Greece"),
+    ("JTR", "Santorini", "Greece"), ("JMK", "Mykonos", "Greece"),
+    ("IST", "Istanbul", "Turkey"), ("SAW", "Istanbul", "Turkey"), ("AYT", "Antalya", "Turkey"),
+    ("SPU", "Split", "Croatia"), ("DBV", "Dubrovnik", "Croatia"), ("ZAG", "Zagreb", "Croatia"),
+    ("LJU", "Ljubljana", "Slovenia"), ("BTS", "Bratislava", "Slovakia"), ("OTP", "Bucharest", "Romania"),
+    ("SOF", "Sofia", "Bulgaria"), ("BEG", "Belgrade", "Serbia"), ("TGD", "Podgorica", "Montenegro"),
+    ("SJJ", "Sarajevo", "Bosnia"), ("TIA", "Tirana", "Albania"), ("SKP", "Skopje", "North Macedonia"),
+    ("MLA", "Malta", "Malta"), ("LCA", "Larnaca", "Cyprus"), ("TLL", "Tallinn", "Estonia"),
+    ("RIX", "Riga", "Latvia"), ("VNO", "Vilnius", "Lithuania"), ("KBP", "Kyiv", "Ukraine"),
+]:
+    _add(_code, _city, _country, "europe")
+
+AIRPORT_ALIASES = {
+    "new york": "JFK", "nyc": "JFK", "washington": "DCA", "washington dc": "DCA",
+    "orlando": "MCO", "miami": "MIA", "fort lauderdale": "FLL", "west palm beach": "PBI",
+    "tampa": "TPA", "jacksonville": "JAX", "los angeles": "LAX", "san francisco": "SFO",
+    "las vegas": "LAS", "chicago": "ORD", "dallas": "DFW", "houston": "IAH", "denver": "DEN",
+    "seattle": "SEA", "boston": "BOS", "philadelphia": "PHL", "atlanta": "ATL", "phoenix": "PHX",
+    "salt lake city": "SLC", "minneapolis": "MSP", "detroit": "DTW", "charlotte": "CLT",
+    "raleigh": "RDU", "nashville": "BNA", "new orleans": "MSY", "austin": "AUS",
+    "san antonio": "SAT", "san diego": "SAN", "portland": "PDX", "honolulu": "HNL",
+    "maui": "OGG", "kona": "KOA", "kauai": "LIH", "anchorage": "ANC",
+    "cancun": "CUN", "mexico city": "MEX", "puerto vallarta": "PVR", "los cabos": "SJD",
+    "cabo": "SJD", "montego bay": "MBJ", "kingston": "KIN", "punta cana": "PUJ",
+    "santo domingo": "SDQ", "san juan": "SJU", "nassau": "NAS", "aruba": "AUA",
+    "curacao": "CUR", "san jose": "SJO", "liberia": "LIR", "panama city": "PTY",
+    "bogota": "BOG", "medellin": "MDE", "cartagena": "CTG", "lima": "LIM", "quito": "UIO",
+    "guayaquil": "GYE", "buenos aires": "EZE", "santiago": "SCL", "montevideo": "MVD",
+    "rio de janeiro": "GIG", "sao paulo": "GRU", "brasilia": "BSB", "salvador": "SSA",
+    "recife": "REC", "fortaleza": "FOR", "belo horizonte": "CNF", "porto alegre": "POA",
+    "curitiba": "CWB", "florianopolis": "FLN", "havana": "HAV", "varadero": "VRA",
+    "london": "LHR", "paris": "CDG", "madrid": "MAD", "barcelona": "BCN", "rome": "FCO",
+    "milan": "MXP", "venice": "VCE", "naples": "NAP", "florence": "FLR", "lisbon": "LIS",
+    "porto": "OPO", "amsterdam": "AMS", "brussels": "BRU", "frankfurt": "FRA", "munich": "MUC",
+    "berlin": "BER", "zurich": "ZRH", "geneva": "GVA", "vienna": "VIE", "prague": "PRG",
+    "budapest": "BUD", "warsaw": "WAW", "krakow": "KRK", "copenhagen": "CPH", "stockholm": "ARN",
+    "oslo": "OSL", "helsinki": "HEL", "reykjavik": "KEF", "athens": "ATH", "istanbul": "IST",
+    "dublin": "DUB", "shannon": "SNN", "edinburgh": "EDI", "manchester": "MAN", "glasgow": "GLA",
+    "nice": "NCE", "marseille": "MRS", "lyon": "LYS", "toulouse": "TLS", "bordeaux": "BOD",
+    "malaga": "AGP", "palma": "PMI", "valencia": "VLC", "seville": "SVQ", "bilbao": "BIO",
+    "faro": "FAO", "split": "SPU", "dubrovnik": "DBV", "zagreb": "ZAG", "belgrade": "BEG",
+    "bucharest": "OTP", "sofia": "SOF", "santorini": "JTR", "mykonos": "JMK", "crete": "HER",
+    "rhodes": "RHO", "corfu": "CFU", "malta": "MLA", "larnaca": "LCA", "tallinn": "TLL",
+    "riga": "RIX", "vilnius": "VNO",
+}
+
+CITY_TO_AIRPORT = dict(AIRPORT_ALIASES)
+for _code, _info in AIRPORT_META.items():
+    _city_key = (_info.get("city") or "").lower()
+    if _city_key and _city_key not in CITY_TO_AIRPORT:
+        CITY_TO_AIRPORT[_city_key] = _code
+
+
+def resolve_origins(text, explicit=""):
+    explicit = (explicit or "").upper()
+    if explicit in ORIGIN_CITIES:
+        return [explicit]
+    found = []
+    if re.search(r"\bMCO\b|\bOrlando\b", text or "", re.I):
+        found.append("MCO")
+    if re.search(r"\bMIA\b|\bMiami\b", text or "", re.I):
+        found.append("MIA")
+    return found
+
+
+def resolve_destination(text, origins):
+    text = text or ""
+    # 1. Явный код после Destination:
+    m = re.search(r"\bDestination:\s*([A-Z]{3})\b", text)
+    if m and m.group(1) in AIRPORT_META:
+        return m.group(1)
+
+    # 2. Названия городов (сначала более длинные, чтобы «san francisco» не стал «san»).
+    low = text.lower()
+    for city, code in sorted(CITY_TO_AIRPORT.items(), key=lambda item: len(item[0]), reverse=True):
+        if code in origins and code in ORIGIN_CITIES:
+            continue
+        if city in ("orlando", "miami") and code in origins:
+            continue
+        if re.search(r"\b" + re.escape(city) + r"\b", low) and code in AIRPORT_META:
+            if code in origins:
+                continue
+            return code
+
+    # 3. Трёхбуквенные коды в тексте.
+    for code in re.findall(r"\b([A-Z]{3})\b", text):
+        if code in origins:
+            continue
+        if code in AIRPORT_META:
+            return code
+    return ""
+
+
+def airport_info(code):
+    return AIRPORT_META.get((code or "").upper()) or {}
+
+
+# --------------------------------------------------------------------------
+# Источники
+# --------------------------------------------------------------------------
+
+
+class LinkExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self._href = None
+        self._buf = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self._href = dict(attrs).get("href")
+            self._buf = []
+
+    def handle_data(self, data):
+        if self._href:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href:
+            label = strip_html(" ".join(self._buf))
+            if label:
+                self.links.append((self._href, label))
+            self._href = None
+            self._buf = []
+
+
+def extract_links(html_text, base_url):
+    parser = LinkExtractor()
+    try:
+        parser.feed(html_text or "")
+    except Exception:
+        return []
+    out = []
+    for href, label in parser.links:
+        if not href:
+            continue
+        href = urllib.parse.urljoin(base_url, html.unescape(href))
+        out.append((href, label))
+    return out
+
+
+def parse_rss_items(xml_text):
+    out = []
+    if not xml_text:
+        return out
+    try:
+        root = ET.fromstring(xml_text.encode("utf-8", "replace"))
+    except Exception as exc:
+        print(f"[warn] RSS не разобрался: {exc}", flush=True)
+        return out
+    for item in root.findall(".//item"):
+        title = strip_html(item.findtext("title") or "")
+        link = (item.findtext("link") or "").strip()
+        desc = item.findtext("description") or ""
+        content = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or ""
+        pub = parse_dt(item.findtext("pubDate"))
+        body = strip_html(desc + " " + content)[:MAX_ARTICLE_CHARS]
+        if title and link:
+            out.append({"title": title, "link": link, "text": body, "published": pub, "extra": {}})
+    return out
+
+
+def parse_atom_items(xml_text):
+    out = []
+    if not xml_text:
+        return out
+    try:
+        root = ET.fromstring(xml_text.encode("utf-8", "replace"))
+    except Exception:
+        return out
+    ns = "{http://www.w3.org/2005/Atom}"
+    for entry in root.findall(f".//{ns}entry"):
+        title = strip_html(entry.findtext(f"{ns}title") or "")
+        content = entry.findtext(f"{ns}content") or entry.findtext(f"{ns}summary") or ""
+        link = ""
+        node = entry.find(f"{ns}link")
+        if node is not None:
+            link = node.get("href") or ""
+        if not link:
+            link = (entry.findtext(f"{ns}id") or "").strip()
+        pub = parse_dt(entry.findtext(f"{ns}published") or entry.findtext(f"{ns}updated"))
+        body = strip_html(content)[:MAX_ARTICLE_CHARS]
+        if title and link:
+            out.append({"title": title, "link": link, "text": body, "published": pub, "extra": {}})
+    return out
+
+
+def parse_feed(xml_text):
+    low = (xml_text or "")[:2000].lower()
+    if "<rss" in low or "<rdf:rdf" in low:
+        return parse_rss_items(xml_text)
+    if "<feed" in low:
+        return parse_atom_items(xml_text)
+    items = parse_rss_items(xml_text)
+    return items if items else parse_atom_items(xml_text)
+
+
+def fetch_feed(source, urls):
+    for url in urls:
+        text = http_get(url, timeout=30, retries=1)
+        if not text:
+            continue
+        items = parse_feed(text)
+        if items:
+            return items
+    return []
+
+
+def fetch_secretflying():
+    page = http_get("https://www.secretflying.com/", timeout=30, retries=1)
+    if not page:
+        return []
+    out = []
+    seen = set()
+    for href, label in extract_links(page, "https://www.secretflying.com/"):
+        if "/posts/" not in href or "/category/" in href:
+            continue
+        if href in seen:
+            continue
+        low = label.lower()
+        if len(label) < 20:
+            continue
+        if not any(token in low for token in ("roundtrip", "error fare", "mistake", "$", "€", "£", "one-way")):
+            continue
+        seen.add(href)
+        out.append({"title": label, "link": href, "text": label, "published": None, "extra": {}})
+        if len(out) >= 30:
+            break
+    return out
+
+
+def fetch_going():
+    # Публичной RSS-ленты у Going нет; пробуем известные адреса, затем главную.
+    items = fetch_feed("Going", ["https://www.going.com/feed/", "https://www.going.com/feed", "https://www.going.com/rss"])
+    if items:
+        return items
+    page = http_get("https://www.going.com/", timeout=25, retries=0)
+    if not page:
+        return []
+    out = []
+    seen = set()
+    for href, label in extract_links(page, "https://www.going.com/"):
+        if href in seen or "/deals/" not in href:
+            continue
+        if not re.search(r"\$\s?\d", label):
+            continue
+        seen.add(href)
+        out.append({"title": label, "link": href, "text": label, "published": None, "extra": {}})
+    return out
+
+
+def fetch_jacksflightclub():
+    page = http_get("https://members.jacksflightclub.com/articles", timeout=25, retries=0)
+    if not page:
+        return []
+    out = []
+    seen = set()
+    for href, label in extract_links(page, "https://members.jacksflightclub.com/"):
+        if "/articles/" not in href or href in seen:
+            continue
+        if not re.search(r"\$\s?\d", label):
+            continue
+        seen.add(href)
+        out.append({"title": label, "link": href, "text": label, "published": None, "extra": {}})
+    return out
+
+
+def fetch_skyscanner():
+    """Публичная страница Skyscanner часто закрыта антибот-проверкой; при удаче разбираем цены."""
+    today = datetime.now(timezone.utc).date()
+    dep = today + timedelta(days=45)
+    ret = dep + timedelta(days=7)
+    out = []
+    for origin, dest in (("mco", "cun"), ("mia", "cun"), ("mco", "lhr")):
+        url = f"https://www.skyscanner.com/transport/flights/{origin}/{dest}/{dep:%y%m%d}/{ret:%y%m%d}/"
+        page = http_get(url, timeout=20, retries=0)
+        if not page:
+            continue
+        low = page.lower()
+        if "captcha" in low or "are you a person" in low or "px-captcha" in low:
+            continue
+        prices = [float(x) for x in re.findall(r'"price"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)', page)]
+        prices = [p for p in prices if 20 <= p <= 5000]
+        if not prices:
+            continue
+        origin_code = origin.upper()
+        dest_code = dest.upper()
+        out.append(
+            {
+                "title": f"Skyscanner: {origin_code} - {dest_code} roundtrip from ${min(prices):.0f}",
+                "link": url,
+                "text": f"Skyscanner roundtrip {origin_code} {dest_code} {dep.isoformat()} {ret.isoformat()}",
+                "published": None,
+                "extra": {
+                    "prebuilt": True,
+                    "origin": origin_code,
+                    "destination": dest_code,
+                    "dep": dep.isoformat(),
+                    "ret": ret.isoformat(),
+                    "price": min(prices),
+                },
+            }
+        )
+    return out
+
+
+FEEDS = [
+    ("The Flight Deal", ["https://www.theflightdeal.com/feed/"]),
+    ("FareDealAlert", ["https://faredealalert.com/feed/"]),
+    ("Thrifty Traveler", ["https://thriftytraveler.com/feed/"]),
+    ("Travelzoo", ["https://www.travelzoo.com/feed/"]),
+]
+
+
+def init_source_status():
+    return {
+        name: {"name": name, "status": "not_run", "found": 0, "note": ""}
+        for name in SOURCE_NAMES
+    }
+
+
+def collect_raw(now, source_status):
+    raw = []
+    source_fetchers = [
+        ("Secret Flying", fetch_secretflying),
+        ("The Flight Deal", lambda: fetch_feed("The Flight Deal", FEEDS[0][1])),
+        ("FareDealAlert", lambda: fetch_feed("FareDealAlert", FEEDS[1][1])),
+        ("Thrifty Traveler", lambda: fetch_feed("Thrifty Traveler", FEEDS[2][1])),
+        ("Travelzoo", lambda: fetch_feed("Travelzoo", FEEDS[3][1])),
+        ("Going", fetch_going),
+        ("Jack's Flight Club", fetch_jacksflightclub),
+        ("Skyscanner", fetch_skyscanner),
+    ]
+    for name, fetcher in source_fetchers:
+        try:
+            got = fetcher() or []
+        except Exception as exc:
+            print(f"[warn] источник {name} упал: {exc}", flush=True)
+            got = []
+            source_status[name] = {"name": name, "status": "error", "found": 0, "note": str(exc)[:120]}
+        if name not in source_status or source_status[name]["status"] not in ("error",):
+            if got:
+                source_status[name] = {"name": name, "status": "ok", "found": len(got), "note": f"{len(got)} постов"}
+            else:
+                note = "нет свежих постов"
+                if name in ("Going", "Jack's Flight Club"):
+                    note = "публичная лента без предложений"
+                elif name == "Skyscanner":
+                    note = "антибот-проверка или нет данных"
+                source_status[name] = {"name": name, "status": "empty", "found": 0, "note": note}
+        print(f"[info] {name}: {len(got)} постов", flush=True)
+        write_summary(f"- {name}: {len(got)} постов")
+        for row in got:
+            row["source"] = name
+            raw.append(row)
+    return raw
+
+
+# --------------------------------------------------------------------------
+# Живая проверка через Google Flights
+# --------------------------------------------------------------------------
+
+GOOGLE_CACHE = {}
+
+
+def fast_flights_available():
+    try:
+        import fast_flights  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def google_live_search(origin, destination, dep_date, ret_date, max_price):
+    """Возвращает самый дешёвый живой вариант туда-обратно или None."""
+    dep_s = dep_date.isoformat() if isinstance(dep_date, date) else str(dep_date)
+    ret_s = ret_date.isoformat() if isinstance(ret_date, date) else str(ret_date)
+    key = (origin, destination, dep_s, ret_s, int(max_price))
+    if key in GOOGLE_CACHE:
+        return GOOGLE_CACHE[key]
+
+    from fast_flights import FlightQuery, FlightsNotFound, Passengers, create_query, get_flights
+
+    query = create_query(
+        flights=[
+            FlightQuery(date=dep_s, from_airport=origin, to_airport=destination),
+            FlightQuery(date=ret_s, from_airport=destination, to_airport=origin),
+        ],
+        seat="economy",
+        trip="round-trip",
+        passengers=Passengers(adults=1),
+        language="en-US",
+        currency="USD",
+        max_price=int(max_price),
+    )
+    try:
+        result = get_flights(query)
+    except FlightsNotFound:
+        GOOGLE_CACHE[key] = None
+        return None
+
+    priced = [flight for flight in result if getattr(flight, "price", None)]
+    if not priced:
+        GOOGLE_CACHE[key] = None
+        return None
+    best = min(priced, key=lambda flight: flight.price)
+
+    names = {}
+    metadata = getattr(result, "metadata", None)
+    for airline in getattr(metadata, "airlines", []) or []:
+        names[getattr(airline, "code", "")] = getattr(airline, "name", "")
+    airlines = [names.get(code, code) for code in (best.airlines or []) if code]
+    stops = max(0, len(best.flights or []) - 1)
+    live = {
+        "price": float(best.price),
+        "airlines": airlines,
+        "stops": stops,
+        "direct": stops == 0,
+        "booking_url": query.url(),
+    }
+    GOOGLE_CACHE[key] = live
+    return live
+
+
+EXPLORE_DESTINATIONS = [
+    ("JFK", "New York", "USA", "us"),
+    ("LAX", "Los Angeles", "USA", "us"),
+    ("LAS", "Las Vegas", "USA", "us"),
+    ("DEN", "Denver", "USA", "us"),
+    ("MSY", "New Orleans", "USA", "us"),
+    ("SJU", "San Juan", "Puerto Rico", "caribbean_latam"),
+    ("CUN", "Cancún", "Mexico", "caribbean_latam"),
+    ("PUJ", "Punta Cana", "Dominican Republic", "caribbean_latam"),
+    ("SJO", "San José", "Costa Rica", "caribbean_latam"),
+    ("BOG", "Bogotá", "Colombia", "caribbean_latam"),
+    ("LIM", "Lima", "Peru", "caribbean_latam"),
+    ("LHR", "London", "United Kingdom", "europe"),
+    ("CDG", "Paris", "France", "europe"),
+    ("MAD", "Madrid", "Spain", "europe"),
+    ("BCN", "Barcelona", "Spain", "europe"),
+    ("FCO", "Rome", "Italy", "europe"),
+    ("LIS", "Lisbon", "Portugal", "europe"),
+    ("DUB", "Dublin", "Ireland", "europe"),
+]
+
+
+def inconvenience(dep_date, ret_date, local_now):
+    days_until = (dep_date - local_now.date()).days
+    nights = (ret_date - dep_date).days
+    reasons = []
+    if 0 <= days_until <= 7:
+        if days_until == 0:
+            reasons.append("вылет сегодня")
+        elif days_until == 1:
+            reasons.append("вылет завтра")
+        else:
+            reasons.append(f"вылет через {days_until} дн.")
+    if nights <= 2:
+        reasons.append("короткая поездка: 1–2 ночи" if nights == 2 else "всего 1 ночь")
+    return bool(reasons), "; ".join(reasons)
+
+
+def month_start_after(day, months=1):
+    total = day.year * 12 + (day.month - 1) + months
+    return date(total // 12, total % 12 + 1, 1)
+
+
+def fetch_google_flights_explore(now, local_now):
+    if not fast_flights_available():
+        return [], {
+            "name": "Google Flights Explore",
+            "status": "error",
+            "found": 0,
+            "note": "не установлен fast-flights",
+        }
+    today = local_now.date()
+    # Фиксированные даты на 11–18 число следующих двух месяцев: так один и тот же
+    # вариант не «переезжает» каждый день и не присылается повторно.
+    first = month_start_after(today, 1)
+    second = month_start_after(today, 2)
+    windows = [
+        (first + timedelta(days=10), first + timedelta(days=17)),
+        (second + timedelta(days=10), second + timedelta(days=17)),
+    ]
+    deals = []
+    failures = 0
+    stop = False
+    deadline = time.time() + 420  # не даём Google-скану растянуть весь workflow
+    for origin in ("MCO", "MIA"):
+        if stop or time.time() > deadline:
+            break
+        for dest, city, country, region in EXPLORE_DESTINATIONS:
+            if stop or time.time() > deadline:
+                break
+            for dep_date, ret_date in windows:
+                if time.time() > deadline:
+                    break
+                try:
+                    live = google_live_search(origin, dest, dep_date, ret_date, MAX_CAPS[region])
+                    failures = 0
+                except Exception as exc:
+                    failures += 1
+                    print(f"[warn] Google Flights {origin}-{dest}: {exc}", flush=True)
+                    if failures >= 4:
+                        stop = True
+                        break
+                    continue
+                if not live:
+                    continue
+                if live["price"] > MAX_CAPS[region]:
+                    continue
+                bad, reason = inconvenience(dep_date, ret_date, local_now)
+                airline = ", ".join(live["airlines"][:3]) or "Авиакомпания не указана"
+                deals.append(
+                    {
+                        "origin": origin,
+                        "origin_city": ORIGIN_CITIES[origin],
+                        "destination": dest,
+                        "destination_city": city,
+                        "destination_country": country,
+                        "region": region,
+                        "airline": airline,
+                        "price_usd": live["price"],
+                        "depart_date": dep_date.isoformat(),
+                        "return_date": ret_date.isoformat(),
+                        "nights": (ret_date - dep_date).days,
+                        "stops": live["stops"],
+                        "direct": live["direct"],
+                        "mistake": False,
+                        "inconvenient_dates": bad,
+                        "inconvenient_reason": reason,
+                        "url": live["booking_url"],
+                        "booking_url": live["booking_url"],
+                        "source": "Google Flights Explore",
+                        "sources": ["Google Flights Explore"],
+                        "price_source": "Google Flights",
+                        "price_checked_at": now.isoformat(),
+                        "passes_threshold": live["price"] <= DEFAULT_THRESHOLDS[region],
+                    }
+                )
+    status = "ok" if deals else "empty"
+    note = f"{len(deals)} вариантов" if deals else "подходящих цен не найдено"
+    if stop:
+        status = "error"
+        note = "Google ограничил частые запросы"
+    elif time.time() > deadline:
+        status = "ok" if deals else "empty"
+        note = "частичный скан: лимит времени"
+    return deals, {"name": "Google Flights Explore", "status": status, "found": len(deals), "note": note}
+
+
+# --------------------------------------------------------------------------
+# Разбор предложений из RSS/страниц
+# --------------------------------------------------------------------------
+
+ARTICLE_CACHE = {}
+
+
+def get_article(url):
+    if not url:
+        return ""
+    if url in ARTICLE_CACHE:
+        return ARTICLE_CACHE[url]
+    text = http_get(url, timeout=25, retries=0) or ""
+    ARTICLE_CACHE[url] = text
+    return text
+
+
+def find_referral(raw_html):
+    if not raw_html:
+        return None
+    candidates = re.findall(r'https?://[^\s"\'<>]+', raw_html)
+    for raw in candidates:
+        raw = html.unescape(raw)
+        if "origin=" not in raw or "destination=" not in raw:
+            continue
+        try:
+            query = urllib.parse.urlparse(raw).query
+            params = urllib.parse.parse_qs(query)
+        except Exception:
+            continue
+        origin = (params.get("origin") or [""])[0].upper()
+        destination = (params.get("destination") or [""])[0].upper()
+        outbound = (params.get("outboundDate") or [""])[0][:10]
+        inbound = (params.get("inboundDate") or [""])[0][:10]
+        if origin in ORIGIN_CITIES and destination in AIRPORT_META and outbound and inbound:
+            return {
+                "origin": origin,
+                "destination": destination,
+                "dep": outbound,
+                "ret": inbound,
+                "url": raw,
+            }
+    return None
+
+
+def extract_airline(title, article_text, live_airlines):
+    if live_airlines:
+        return ", ".join(live_airlines[:3])
+    # AIRLINES: United Airlines (в статьях Secret Flying)
+    m = re.search(r"\bAIRLINES?:\s*([^\[]{2,80})", article_text or "", re.I)
+    if m:
+        name = re.split(r"\b(?:STOPS|DATES|Example dates|GO TO DEAL|DEPART|ARRIVE)\b", m.group(1), 1)[0]
+        name = re.sub(r"^(?:⚠️|🔥|😲|SUMMER|LAST MINUTE|ERROR FARE|MISTAKE FARE|CRAZY HOT)[:\s-]*", "", name.strip(), flags=re.I).strip(" -–|")
+        if name and name.lower() not in ("summer", "last minute", "error fare", "mistake fare"):
+            return name
+    m = re.match(r"^\s*([^:]{2,60}):", title or "")
+    if m:
+        name = m.group(1).strip()
+        name = re.sub(r"^(?:⚠️|🔥|😲|SUMMER|LAST MINUTE|ERROR FARE|MISTAKE FARE|CRAZY HOT)[:\s-]*", "", name, flags=re.I).strip(" -–|")
+        if name and name.lower() not in (
+            "summer", "last minute", "error fare", "mistake fare", "deal", "update", "alert", "flight deal",
+        ) and not re.search(r"\b(?:from|to|roundtrip|one-way)\b", name, re.I):
+            return name
+    return "Авиакомпания не указана"
+
+
+def extract_stops(article_text, title, destination, live_stops=None):
+    if live_stops is not None:
+        return live_stops
+    blob = f"{title} {article_text or ''}"
+    if re.search(r"\bnon[-\s]?stop\b|\bnonstop\b|\bdirect\b", blob[:1500], re.I):
+        return 0
+    m = re.search(r"Sample\s+Routing:?\s*(.{0,160})", article_text or "", re.I)
+    if m and destination:
+        codes = re.findall(r"\b([A-Z]{3})\b", m.group(1))
+        try:
+            idx = codes.index(destination)
+            if idx >= 1:
+                return max(0, idx - 1)
+        except ValueError:
+            pass
+    m = re.search(r"\b(\d+)\s+stop", blob[:2000], re.I)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def parse_mistake(text):
+    text = text or ""
+    if re.search(
+        r"error\s*fare|mistake\s*fare|price\s*error|pricing\s*error|glitch\s*fare|fuel\s*dump|\bglitch\b",
+        text,
+        re.I,
+    ):
+        return True
+    return "⚠️" in text[:300]
+
+
+def parse_roundtrip(text):
+    low = (text or "").lower()
+    if re.search(r"\bone[-\s]?way\b", low) and not re.search(r"round[-\s]?trip|\broundtrip\b|\brt\b", low):
+        return False
+    return bool(re.search(r"round[-\s]?trip|\broundtrip\b|\brt\b", low))
+
+
+def parse_article_parts(raw_html, article_text, title, now_date, published):
+    origin = ""
+    destination = ""
+    dep = ret = None
+    referral = find_referral(raw_html)
+    if referral:
+        origin = referral["origin"]
+        destination = referral["destination"]
+        try:
+            dep = date.fromisoformat(referral["dep"])
+            ret = date.fromisoformat(referral["ret"])
+        except Exception:
+            dep = ret = None
+
+    m = re.search(r"\bOrigin:\s*([A-Z]{3})\b", article_text or "")
+    if m and m.group(1) in ORIGIN_CITIES:
+        origin = m.group(1)
+    m = re.search(r"\bDestination:\s*([A-Z]{3})\b", article_text or "")
+    if m and m.group(1) in AIRPORT_META:
+        destination = m.group(1)
+
+    origins = [origin] if origin in ORIGIN_CITIES else resolve_origins(title + " " + (article_text or "")[:600])
+    if not origin and origins:
+        origin = origins[0]
+    if not destination:
+        destination = resolve_destination(title + " " + (article_text or "")[:1200], origins)
+    if dep is None or ret is None:
+        dep, ret = parse_dates_from_text(article_text or title, now_date, published)
+    return origin, destination, dep, ret, referral
+
+
+def evaluate_item(row, now, local_now, source_status):
+    title = row.get("title") or ""
+    text_hint = row.get("text") or ""
+    link = row.get("link") or ""
+    if not title or not link:
+        return None
+    published = row.get("published")
+    if published and (published > now + timedelta(hours=1) or now - published > timedelta(hours=WINDOW_HOURS)):
+        return None
+
+    extra = row.get("extra") or {}
+    blob_hint = f"{title} {text_hint[:1500]}"
+    if not extra.get("prebuilt"):
+        if not resolve_origins(blob_hint):
+            return None
+        if extract_price_usd(blob_hint) is None:
+            return None
+
+    raw_html = get_article(link)
+    article_text = strip_html(raw_html)[:MAX_ARTICLE_CHARS] if raw_html else text_hint
+    if not article_text and not extra.get("prebuilt"):
+        return None
+    if published is None:
+        published = parse_published_from_html(raw_html, article_text, link)
+    if published and (published > now + timedelta(hours=1) or now - published > timedelta(hours=WINDOW_HOURS)):
+        return None
+    # Если дата публикации так и не нашлась, не рискуем показывать старый пост.
+    if published is None and not extra.get("prebuilt"):
+        return None
+
+    full_blob = f"{title} {article_text}"
+    if row.get("source") == "Travelzoo" and not re.search(r"flight|airfare|air fare", full_blob, re.I):
+        return None
+    if not parse_roundtrip(full_blob):
+        return None
+
+    if extra.get("prebuilt"):
+        origin = (extra.get("origin") or "").upper()
+        destination = (extra.get("destination") or "").upper()
+        dep = date.fromisoformat(extra["dep"])
+        ret = date.fromisoformat(extra["ret"])
+        referral = None
+    else:
+        origin, destination, dep, ret, referral = parse_article_parts(
+            raw_html, article_text, title, local_now.date(), published
+        )
+
+    if origin not in ORIGIN_CITIES:
+        return None
+    if not destination or destination not in AIRPORT_META:
+        return None
+    meta = airport_info(destination)
+    region = meta.get("region")
+    if region not in ALLOWED_REGIONS:
+        return None
+    if not dep or not ret or ret <= dep or dep < local_now.date():
+        return None
+
+    posted_price = None
+    if extra.get("prebuilt"):
+        posted_price = float(extra.get("price") or 0) or None
+    if not posted_price:
+        posted_price = extract_price_usd(title) or extract_price_usd(article_text[:900])
+    if not posted_price:
+        return None
+
+    mistake = parse_mistake(title)
+    cap = MISTAKE_CAP if mistake else MAX_CAPS[region]
+    live = None
+    try:
+        live = google_live_search(origin, destination, dep, ret, cap)
+    except Exception as exc:
+        print(f"[warn] live-проверка {origin}-{destination}: {exc}", flush=True)
+
+    live_airlines = []
+    live_stops = None
+    booking_url = None
+    price_source = ""
+    final_price = None
+    if live:
+        final_price = float(live["price"])
+        if not mistake and final_price > posted_price * 1.40:
+            # Цена ушла: в живой выдаче уже существенно дороже поста.
+            return None
+        if final_price > cap:
+            return None
+        live_airlines = live.get("airlines") or []
+        live_stops = live.get("stops")
+        booking_url = live.get("booking_url")
+        price_source = "Google Flights"
+    else:
+        # Запасной вариант: страница источника только что загружена и всё ещё
+        # показывает ту же цену. Это не бронь, но защищает от совсем старых постов.
+        if not article_text:
+            return None
+        article_price = extract_price_usd(title + " " + article_text[:900])
+        if not article_price or abs(article_price - posted_price) > max(12.0, posted_price * 0.15):
+            return None
+        if posted_price > cap:
+            return None
+        final_price = float(posted_price)
+        booking_url = (referral or {}).get("url") or link
+        price_source = "страница источника"
+
+    if final_price is None:
+        return None
+    if final_price > cap:
+        return None
+
+    bad, reason = inconvenience(dep, ret, local_now)
+    airline = extract_airline(title, article_text, live_airlines)
+    airline = re.sub(r"^(?:⚠️|🔥|😲)\s*", "", airline).strip()
+    # Если в заголовке ошибка/мисфейр, но в живой выдаче обычная цена — не считаем мисфейром.
+    if mistake and live and final_price > posted_price * 1.40:
+        mistake = False
+    stops = extract_stops(article_text, title, destination, live_stops)
+    source_name = row.get("source") or "Источник"
+
+    return {
+        "origin": origin,
+        "origin_city": ORIGIN_CITIES[origin],
+        "destination": destination,
+        "destination_city": meta.get("city") or destination,
+        "destination_country": meta.get("country") or "",
+        "region": region,
+        "airline": airline,
+        "price_usd": final_price,
+        "depart_date": dep.isoformat(),
+        "return_date": ret.isoformat(),
+        "nights": (ret - dep).days,
+        "stops": stops,
+        "direct": (stops == 0) if stops is not None else None,
+        "mistake": mistake,
+        "inconvenient_dates": bad,
+        "inconvenient_reason": reason,
+        "url": link,
+        "booking_url": booking_url or link,
+        "source": source_name,
+        "sources": [source_name],
+        "price_source": price_source or "источник",
+        "price_checked_at": now.isoformat(),
+        "passes_threshold": mistake or final_price <= DEFAULT_THRESHOLDS[region],
+    }
+
+
+def dedupe_deals(deals):
+    """Одно предложение из разных источников — один раз, с лучшей ценой и ссылкой."""
+    merged = {}
+    for deal in deals:
+        key = (
+            deal.get("origin"),
+            deal.get("destination"),
+            deal.get("depart_date"),
+            deal.get("return_date"),
+        )
+        if key not in merged:
+            merged[key] = deal
+            continue
+        old = merged[key]
+        old_sources = list(old.get("sources") or ([old.get("source")] if old.get("source") else []))
+        new_sources = list(deal.get("sources") or ([deal.get("source")] if deal.get("source") else []))
+        all_sources = sorted(set(old_sources + new_sources))
+        is_mistake = bool(old.get("mistake") or deal.get("mistake"))
+        if deal.get("price_usd", 1e9) < old.get("price_usd", 1e9):
+            deal["sources"] = all_sources
+            deal["mistake"] = is_mistake
+            merged[key] = deal
+        else:
+            old["sources"] = all_sources
+            old["mistake"] = is_mistake
+    out = list(merged.values())
+    out.sort(key=lambda d: (0 if d.get("mistake") else 1, d.get("price_usd") or 1e9))
+    return out[:MAX_DEALS]
+
+
+# --------------------------------------------------------------------------
+# Отели: Google Hotels + Booking.com + Expedia + Hotels.com
+# --------------------------------------------------------------------------
+
+PRIMP_CLIENT = None
+
+HOTEL_STOP_WORDS = {
+    "hotel", "resort", "spa", "the", "and", "by", "all", "inclusive", "adults", "only",
+    "at", "de", "la", "el", "los", "las", "a", "an", "of", "on", "in", "with", "suites",
+    "suite", "inn", "collection", "autograph", "curio",
+}
+
+
+def browser_get(url, params=None, timeout=30):
+    """Chrome-подобный запрос через primp (уже ставится вместе с fast-flights)."""
+    global PRIMP_CLIENT
+    try:
+        from primp import Client
+
+        if PRIMP_CLIENT is None:
+            PRIMP_CLIENT = Client(
+                impersonate="chrome_145",
+                impersonate_os="macos",
+                referer=True,
+                cookie_store=True,
+            )
+        response = PRIMP_CLIENT.get(url, params=params)
+        return response.text
+    except Exception as exc:
+        print(f"[warn] primp не сработал для {url}: {exc}", flush=True)
+        if params:
+            sep = "&" if "?" in url else "?"
+            url = url + sep + urllib.parse.urlencode(params)
+        return http_get(url, timeout=timeout, retries=0)
+
+
+def _read_varint(data, pos):
+    value = 0
+    shift = 0
+    while pos < len(data):
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            return value, pos
+        shift += 7
+        if shift > 28:
+            return None, pos
+    return None, pos
+
+
+def _encode_varint(value):
+    out = []
+    while value > 0x7F:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _find_date_fields(data):
+    """Ищет в protobuf-ts Google Hotels пары дат вида (year, month, day)."""
+    fields = []
+    i = 0
+    while i < len(data) - 2:
+        if data[i] == 0x08:
+            year, pos = _read_varint(data, i + 1)
+            if year and 2020 <= year <= 2035 and pos < len(data) and data[pos] == 0x10:
+                month, pos2 = _read_varint(data, pos + 1)
+                if month and 1 <= month <= 12 and pos2 < len(data) and data[pos2] == 0x18:
+                    day, pos3 = _read_varint(data, pos2 + 1)
+                    if day and 1 <= day <= 31:
+                        fields.append((i, pos3, year, month, day))
+                        i = pos3
+                        continue
+        i += 1
+    return fields
+
+
+def _b64url_decode(value):
+    value = (value or "").strip()
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    return base64.urlsafe_b64decode(value + padding)
+
+
+def _b64url_encode(data):
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def extract_google_hotel_ts(html_text):
+    if not html_text:
+        return None
+    for match in re.finditer(r"ts(?:=|%3D)([A-Za-z0-9_\-]+)", html_text):
+        candidate = match.group(1)
+        try:
+            data = _b64url_decode(candidate)
+            if len(_find_date_fields(data)) >= 2:
+                return candidate
+        except Exception:
+            continue
+    return None
+
+
+def set_google_hotel_ts_dates(ts, checkin, checkout):
+    try:
+        data = _b64url_decode(ts)
+    except Exception:
+        return None
+    fields = _find_date_fields(data)
+    if len(fields) < 2:
+        return None
+    first, second = fields[0], fields[1]
+    d1 = (
+        b"\x08" + _encode_varint(checkin.year)
+        + b"\x10" + _encode_varint(checkin.month)
+        + b"\x18" + _encode_varint(checkin.day)
+    )
+    d2 = (
+        b"\x08" + _encode_varint(checkout.year)
+        + b"\x10" + _encode_varint(checkout.month)
+        + b"\x18" + _encode_varint(checkout.day)
+    )
+    out = data[: first[0]] + d1 + data[first[1] : second[0]] + d2 + data[second[1] :]
+    return _b64url_encode(out)
+
+
+class HotelAnchorParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.items = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        item = dict(attrs)
+        label = item.get("aria-label") or ""
+        if label.startswith("Prices starting from"):
+            self.items.append((label, item.get("href") or ""))
+
+
+def parse_google_hotels_html(html_text, dest, checkin, checkout):
+    parser = HotelAnchorParser()
+    try:
+        parser.feed(html_text or "")
+    except Exception:
+        return []
+    nights = (checkout - checkin).days
+    out = {}
+    pattern = re.compile(
+        r"Prices starting from \$([\d,]+(?:\.\d+)?),\s*(.+?)\s+"
+        r"(?:(GREAT DEAL|DEAL)\s+)?(\d{1,2})%\s+less than usual",
+        re.I,
+    )
+    for label, href in parser.items:
+        match = pattern.match(label)
+        if not match:
+            continue
+        price = to_num(match.group(1))
+        name = html.unescape(match.group(2) or "").strip()
+        pct = float(match.group(4) or 0)
+        if not price or price < 15 or pct < MIN_HOTEL_DISCOUNT_PCT or pct >= 100 or not name:
+            continue
+        usual = price / (1.0 - pct / 100.0)
+        url = urllib.parse.urljoin("https://www.google.com", html.unescape(href)) if href else ""
+        key = "|".join(sorted(hotel_name_tokens(name, dest["city"])))
+        item = {
+            "name": name,
+            "price_per_night": float(price),
+            "price_total": float(price) * nights,
+            "usual_price_per_night": round(usual, 2),
+            "discount_pct": round(pct),
+            "label": (match.group(3) or "").upper() or ("GREAT DEAL" if pct >= 30 else "DEAL"),
+            "url": url,
+            "source": "Google Hotels",
+            "usual_basis": "Google Hotels: обычная цена",
+        }
+        if key not in out or item["price_per_night"] < out[key]["price_per_night"]:
+            out[key] = item
+    return list(out.values())
+
+
+def _dedupe_hotel_items(items, city=""):
+    best = {}
+    for item in items:
+        name = (item.get("name") or "").strip()
+        if not name:
+            continue
+        key = "|".join(sorted(hotel_name_tokens(name, city)))
+        if not key:
+            key = name.lower()
+        old = best.get(key)
+        if old is None or item.get("price_per_night", 1e9) < old.get("price_per_night", 1e9):
+            best[key] = item
+    return list(best.values())
+
+
+def parse_booking_html(html_text, nights, city=""):
+    out = []
+    chunks = (html_text or "").split('data-testid="property-card"')[1:]
+    for chunk in chunks[:45]:
+        m_name = re.search(r'aria-label="([^"]+),\s*Property"', chunk)
+        if not m_name:
+            continue
+        name = html.unescape(m_name.group(1)).strip()
+        m_total = re.search(r"Current price \$([\d,]+(?:\.\d+)?)", chunk)
+        if not m_total:
+            m_total = re.search(
+                r'data-testid="price-and-discounted-price"[^>]*>\s*\$([\d,]+(?:\.\d+)?)',
+                chunk,
+            )
+        if not m_total:
+            continue
+        total = to_num(m_total.group(1))
+        if not total or total < 15:
+            continue
+        href_match = re.search(r'https://www\.booking\.com/hotel/[^"\']+', chunk)
+        url = html.unescape(href_match.group(0)) if href_match else ""
+        out.append(
+            {
+                "name": name,
+                "price_per_night": round(total / nights, 2),
+                "price_total": total,
+                "url": url,
+                "source": "Booking.com",
+            }
+        )
+    return _dedupe_hotel_items(out, city)
+
+
+def parse_ota_html(html_text, source, nights, city=""):
+    out = []
+    chunks = (html_text or "").split('data-stid="lodging-card-responsive"')[1:]
+    for chunk in chunks[:45]:
+        txt = strip_html(chunk)
+        m_name = re.search(r"Photo gallery for ([^<]+)</h3>", chunk)
+        if m_name:
+            name = strip_html(m_name.group(1))
+        else:
+            m_name = re.search(r"Photo gallery for (.{3,120}?)(?: Show previous image| A resort|$)", txt)
+            if not m_name:
+                continue
+            name = m_name.group(1).strip()
+        name = html.unescape(name).strip()
+        m_night = re.search(r"\$([\d,]+(?:\.\d+)?)\s+nightly", txt)
+        if not m_night:
+            continue
+        per_night = to_num(m_night.group(1))
+        if not per_night or per_night < 15:
+            continue
+        m_total = re.search(r"\$([\d,]+(?:\.\d+)?)\s+total", txt)
+        total = to_num(m_total.group(1)) if m_total else per_night * nights
+        href_match = re.search(r'data-stid="open-hotel-information"[^>]*href="([^"]+)"', chunk)
+        if not href_match:
+            href_match = re.search(r'href="([^"]+)"[^>]*data-stid="open-hotel-information"', chunk)
+        if not href_match:
+            href_match = re.search(r'href="(https://www\.(?:expedia|hotels)\.com/[^"]+)"', chunk)
+        url = html.unescape(href_match.group(1)) if href_match else ""
+        out.append(
+            {
+                "name": name,
+                "price_per_night": float(per_night),
+                "price_total": total,
+                "url": url,
+                "source": source,
+            }
+        )
+    return _dedupe_hotel_items(out, city)
+
+
+def _google_hotels_url(params):
+    return "https://www.google.com/travel/search?" + urllib.parse.urlencode(params)
+
+
+def fetch_google_hotels(dest, checkin, checkout, state):
+    query = f"hotels in {dest['search']}"
+    cache = state.setdefault("hotel_ts_cache", {})
+    base_ts = cache.get(dest["city"])
+    if not base_ts:
+        page = browser_get(
+            "https://www.google.com/travel/search",
+            {"q": query, "hl": "en", "curr": "USD", "gl": "US"},
+        )
+        base_ts = extract_google_hotel_ts(page)
+        if base_ts:
+            cache[dest["city"]] = base_ts
+    if not base_ts:
+        return []
+    ts = set_google_hotel_ts_dates(base_ts, checkin, checkout)
+    if not ts:
+        return []
+    params = {
+        "q": query,
+        "checkin": checkin.isoformat(),
+        "checkout": checkout.isoformat(),
+        "ts": ts,
+        "hl": "en",
+        "curr": "USD",
+        "gl": "US",
+    }
+    page = browser_get("https://www.google.com/travel/search", params)
+    if not page:
+        return []
+    items = parse_google_hotels_html(page, dest, checkin, checkout)
+    for item in items:
+        if not item.get("url"):
+            item["url"] = _google_hotels_url(params)
+    return items
+
+
+def fetch_booking_hotels(dest, checkin, checkout):
+    url = "https://www.booking.com/searchresults.en-us.html"
+    params = {
+        "ss": dest["search"],
+        "checkin": checkin.isoformat(),
+        "checkout": checkout.isoformat(),
+        "group_adults": HOTEL_GUESTS,
+        "no_rooms": 1,
+        "selected_currency": "USD",
+    }
+    page = browser_get(url, params)
+    if not page:
+        return []
+    items = parse_booking_html(page, (checkout - checkin).days, dest["city"])
+    fallback = url + "?" + urllib.parse.urlencode(params)
+    for item in items:
+        if not item.get("url"):
+            item["url"] = fallback
+    return items
+
+
+def fetch_ota_hotels(source, base_url, dest, checkin, checkout):
+    params = {
+        "destination": dest["search"],
+        "startDate": checkin.isoformat(),
+        "endDate": checkout.isoformat(),
+        "adults": HOTEL_GUESTS,
+        "currency": "USD",
+    }
+    page = browser_get(base_url, params)
+    if not page:
+        return []
+    items = parse_ota_html(page, source, (checkout - checkin).days, dest["city"])
+    fallback = base_url + "?" + urllib.parse.urlencode(params)
+    for item in items:
+        if not item.get("url"):
+            item["url"] = fallback
+    return items
+
+
+def normalize_ascii(value):
+    return unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode("ascii")
+
+
+def hotel_name_tokens(name, city=""):
+    text = normalize_ascii(name).lower().replace("&", " and ")
+    city_words = set(re.findall(r"[a-z0-9]+", normalize_ascii(city).lower()))
+    words = re.findall(r"[a-z0-9]+", text)
+    tokens = [w for w in words if len(w) > 1 and w not in HOTEL_STOP_WORDS and w not in city_words]
+    if not tokens:
+        tokens = [w for w in words if len(w) > 1]
+    return tokens
+
+
+def hotel_match_score(a, b, city=""):
+    ta = set(hotel_name_tokens(a, city))
+    tb = set(hotel_name_tokens(b, city))
+    if not ta or not tb:
+        return 0.0
+    inter = len(ta & tb)
+    union = len(ta | tb)
+    score = inter / union if union else 0.0
+    if ta <= tb or tb <= ta:
+        score = max(score, 0.85)
+    return score
+
+
+def hotel_history_key(city, name, checkin, checkout):
+    tokens = "".join(sorted(hotel_name_tokens(name, city)))[:80]
+    city_key = re.sub(r"[^a-z0-9]+", "", normalize_ascii(city).lower())[:30]
+    return f"{city_key}|{tokens}|{checkin.isoformat()}|{checkout.isoformat()}"
+
+
+def hotel_window(local_date):
+    first = month_start_after(local_date, 1)
+    second = month_start_after(local_date, 2)
+    base = first if local_date.toordinal() % 2 == 0 else second
+    checkin = base + timedelta(days=10)
+    checkout = checkin + timedelta(days=HOTEL_WINDOW_NIGHTS)
+    return checkin, checkout
+
+
+def init_hotel_source_status():
+    return {
+        name: {"name": name, "status": "not_run", "found": 0, "note": ""}
+        for name in HOTEL_SOURCE_NAMES
+    }
+
+
+def make_hotel_deal(item, dest, checkin, checkout, nights, now, usual, usual_basis):
+    price = float(item.get("price_per_night") or 0)
+    usual = float(usual or 0)
+    if price <= 0 or usual <= 0 or usual <= price:
+        return None
+    discount = round((1.0 - price / usual) * 100)
+    if discount < MIN_HOTEL_DISCOUNT_PCT:
+        return None
+    source = item.get("source") or "Google Hotels"
+    return {
+        "key": hotel_history_key(dest["city"], item["name"], checkin, checkout),
+        "hotel": item["name"],
+        "city": dest["city"],
+        "country": dest["country"],
+        "region": dest["region"],
+        "checkin": checkin.isoformat(),
+        "checkout": checkout.isoformat(),
+        "nights": nights,
+        "guests": HOTEL_GUESTS,
+        "price_per_night": round(price, 2),
+        "price_total": round(price * nights, 2),
+        "usual_price_per_night": round(usual, 2),
+        "usual_price_total": round(usual * nights, 2),
+        "discount_pct": discount,
+        "label": "GREAT DEAL" if discount >= 30 else "DEAL",
+        "url": item.get("url") or "",
+        "source": source,
+        "sources": [source],
+        "usual_basis": usual_basis,
+        "price_source": source,
+        "price_checked_at": now.isoformat(),
+    }
+
+
+def scan_hotels(now, local_now, state):
+    status = init_hotel_source_status()
+    errors = {name: 0 for name in HOTEL_SOURCE_NAMES}
+    checkin, checkout = hotel_window(local_now.date())
+    nights = (checkout - checkin).days
+    history = state.get("hotel_history")
+    if not isinstance(history, dict):
+        history = {}
+    history_snapshot = {
+        key: list(values)
+        for key, values in history.items()
+        if isinstance(values, list) and values
+    }
+    observations = {}
+    deals = []
+    deadline = time.time() + HOTEL_TIME_BUDGET
+    partial = False
+
+    for dest in HOTEL_DESTINATIONS:
+        if time.time() > deadline:
+            partial = True
+            break
+
+        per_dest = {
+            "Google Hotels": [],
+            "Booking.com": [],
+            "Expedia": [],
+            "Hotels.com": [],
+        }
+        fetchers = {
+            "Google Hotels": lambda: fetch_google_hotels(dest, checkin, checkout, state),
+            "Booking.com": lambda: fetch_booking_hotels(dest, checkin, checkout),
+            "Expedia": lambda: fetch_ota_hotels(
+                "Expedia", "https://www.expedia.com/Hotel-Search", dest, checkin, checkout
+            ),
+            "Hotels.com": lambda: fetch_ota_hotels(
+                "Hotels.com", "https://www.hotels.com/Hotel-Search", dest, checkin, checkout
+            ),
+        }
+        for source in HOTEL_SOURCE_NAMES:
+            if time.time() > deadline:
+                partial = True
+                break
+            try:
+                items = fetchers[source]() or []
+                status[source]["found"] += len(items)
+                per_dest[source] = items
+            except Exception as exc:
+                errors[source] += 1
+                print(f"[warn] отели {source} / {dest['city']}: {exc}", flush=True)
+
+        local_deals = []
+        for item in per_dest["Google Hotels"]:
+            deal = make_hotel_deal(
+                item, dest, checkin, checkout, nights, now,
+                item.get("usual_price_per_night"),
+                "Google Hotels: обычная цена",
+            )
+            if deal:
+                local_deals.append(deal)
+            key = hotel_history_key(dest["city"], item["name"], checkin, checkout)
+            observations.setdefault(key, []).append(item["price_per_night"])
+
+        for source in ("Booking.com", "Expedia", "Hotels.com"):
+            for item in per_dest[source]:
+                key = hotel_history_key(dest["city"], item["name"], checkin, checkout)
+                observations.setdefault(key, []).append(item["price_per_night"])
+                best_index = -1
+                best_score = 0.0
+                for index, deal in enumerate(local_deals):
+                    score = hotel_match_score(item["name"], deal["hotel"], dest["city"])
+                    if score > best_score:
+                        best_score = score
+                        best_index = index
+                if best_index >= 0 and best_score >= 0.62:
+                    deal = local_deals[best_index]
+                    if source not in deal["sources"]:
+                        deal["sources"] = sorted(set(deal["sources"] + [source]))
+                    if item["price_per_night"] < deal["price_per_night"]:
+                        deal["price_per_night"] = round(item["price_per_night"], 2)
+                        deal["price_total"] = round(item["price_per_night"] * nights, 2)
+                        deal["url"] = item.get("url") or deal["url"]
+                        deal["source"] = source
+                        deal["price_source"] = source
+                    discount = round((1.0 - deal["price_per_night"] / deal["usual_price_per_night"]) * 100)
+                    deal["discount_pct"] = discount
+                    deal["label"] = "GREAT DEAL" if discount >= 30 else "DEAL"
+                else:
+                    history_prices = history_snapshot.get(key) or []
+                    if len(history_prices) >= 3:
+                        usual = statistics.median(history_prices)
+                        deal = make_hotel_deal(
+                            item, dest, checkin, checkout, nights, now, usual,
+                            "средняя цена за прошлые проверки",
+                        )
+                        if deal:
+                            local_deals.append(deal)
+        deals.extend(local_deals)
+
+    # Один отель — одна карточка; источники объединяем, цену берём минимальную.
+    merged = {}
+    for deal in deals:
+        if deal["discount_pct"] < MIN_HOTEL_DISCOUNT_PCT:
+            continue
+        key = deal["key"]
+        old = merged.get(key)
+        if old is None:
+            merged[key] = deal
+            continue
+        sources = sorted(set(old.get("sources", []) + deal.get("sources", [])))
+        if deal["price_per_night"] < old["price_per_night"]:
+            deal["sources"] = sources
+            merged[key] = deal
+        else:
+            old["sources"] = sources
+    result = sorted(
+        merged.values(),
+        key=lambda item: (-item["discount_pct"], item["price_per_night"]),
+    )[:MAX_HOTEL_DEALS]
+
+    for key, values in observations.items():
+        arr = history.get(key)
+        if not isinstance(arr, list):
+            arr = []
+        for value in values:
+            if value and value > 0:
+                arr.append(round(float(value), 2))
+        history[key] = arr[-HOTEL_HISTORY_MAX:]
+    if len(history) > 800:
+        for key in list(history.keys())[:-800]:
+            history.pop(key, None)
+    state["hotel_history"] = history
+
+    for name in HOTEL_SOURCE_NAMES:
+        found = status[name]["found"]
+        if errors[name] and found == 0:
+            status[name] = {
+                "name": name,
+                "status": "error",
+                "found": 0,
+                "note": "источник недоступен",
+            }
+        elif found > 0:
+            note = f"{found} вариантов" + (" · частично" if errors[name] else "")
+            status[name] = {"name": name, "status": "ok", "found": found, "note": note}
+        elif partial:
+            status[name] = {"name": name, "status": "empty", "found": 0, "note": "частичный скан"}
+        else:
+            status[name] = {"name": name, "status": "empty", "found": 0, "note": "нет данных"}
+
+    return result, status
+
+
+# --------------------------------------------------------------------------
+# Отчёт и доставка
+# --------------------------------------------------------------------------
+
+
+def money(value):
+    if value is None:
+        return "—"
+    if abs(value - round(value)) < 0.005:
+        return f"${value:,.0f}"
+    return f"${value:,.2f}"
+
+
+def fmt_date(value):
+    try:
+        d = date.fromisoformat(str(value)[:10])
+        return d.strftime("%d.%m.%Y")
+    except Exception:
+        return str(value)
+
+
+def fmt_local(iso_value):
+    dt = parse_dt(iso_value)
+    if not dt:
+        return ""
+    return dt.astimezone(TZ).strftime("%d.%m %H:%M")
+
+
+def describe_deal(deal, index):
+    origin = deal.get("origin") or ""
+    destination = deal.get("destination") or ""
+    city = deal.get("destination_city") or destination
+    country = deal.get("destination_country") or ""
+    where = f"{city}, {country}" if country and country not in city else city
+    price = money(deal.get("price_usd"))
+    flags = []
+    if deal.get("mistake"):
+        flags.append("MISTAKE / ERROR FARE")
+    if deal.get("inconvenient_dates"):
+        flags.append("неудобные даты")
+    suffix = f" · {' · '.join(flags)}" if flags else ""
+    lines = [f"{index}. {origin} → {destination} · {where} — {price}{suffix}"]
+    stops = deal.get("stops")
+    if stops == 0:
+        stops_txt = "прямой"
+    elif stops is None:
+        stops_txt = "пересадки уточнить"
+    else:
+        stops_txt = f"с пересадкой ({stops})"
+    lines.append(
+        f"   {deal.get('airline') or 'Авиакомпания не указана'} · {stops_txt} · "
+        f"{fmt_date(deal.get('depart_date'))} – {fmt_date(deal.get('return_date'))} "
+        f"({deal.get('nights')} ноч.)"
+    )
+    lines.append(f"   Откуда: {origin} ({deal.get('origin_city') or ''}) · туда-обратно, за человека")
+    if deal.get("inconvenient_dates") and deal.get("inconvenient_reason"):
+        lines.append(f"   ⚠ {deal['inconvenient_reason']}")
+    sources = deal.get("sources") or []
+    if len(sources) > 1:
+        lines.append("   Источники: " + ", ".join(sources))
+    lines.append(f"   Цена проверена: {deal.get('price_source')} · {fmt_local(deal.get('price_checked_at'))} (NY)")
+    lines.append(f"   Бронь/проверка: {deal.get('booking_url')}")
+    if deal.get("url") and deal.get("url") != deal.get("booking_url"):
+        lines.append(f"   Источник: {deal.get('url')}")
+    return "\n".join(lines)
+
+
+def describe_hotel(deal, index):
+    hotel = deal.get("hotel") or "Отель"
+    city = deal.get("city") or ""
+    country = deal.get("country") or ""
+    where = f"{city}, {country}" if country and country not in city else city
+    price = money(deal.get("price_per_night"))
+    total = money(deal.get("price_total"))
+    usual = money(deal.get("usual_price_per_night"))
+    usual_total = money(deal.get("usual_price_total"))
+    nights = deal.get("nights") or 0
+    nights_txt = f"{nights} {plural_ru(nights, 'ночь', 'ночи', 'ночей')}"
+    lines = [
+        f"{index}. {hotel} — {where}",
+        f"   {price}/ночь · {total} за {nights_txt} · {deal.get('guests') or 2} взрослых · "
+        f"скидка {deal.get('discount_pct')}% ({deal.get('label') or 'DEAL'})",
+        f"   Обычная цена: {usual}/ночь · {usual_total} за {nights_txt} ({deal.get('usual_basis') or 'обычная цена'})",
+        f"   {fmt_date(deal.get('checkin'))} – {fmt_date(deal.get('checkout'))} · {nights_txt}",
+    ]
+    sources = deal.get("sources") or []
+    if len(sources) > 1:
+        lines.append("   Источники: " + ", ".join(sources))
+    lines.append(
+        f"   Цена проверена: {deal.get('price_source')} · {fmt_local(deal.get('price_checked_at'))} (NY)"
+    )
+    lines.append(f"   Бронь/проверка: {deal.get('url')}")
+    return "\n".join(lines)
+
+
+def plural_ru(n, one, few, many):
+    n = abs(int(n or 0))
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not (10 <= n % 100 <= 20):
+        return few
+    return many
+
+
+def build_report(notify_deals, notify_hotels, local_now):
+    parts = [
+        f"Мониторинг путешествий · {local_now.strftime('%d.%m %H:%M')} America/New_York",
+        "MCO / MIA · перелёты и отели",
+    ]
+    mistakes = [d for d in (notify_deals or []) if d.get("mistake")]
+    regular = [d for d in (notify_deals or []) if not d.get("mistake")]
+    if mistakes:
+        parts.extend(["", "MISTAKE / ERROR FARES"])
+        for i, deal in enumerate(mistakes, 1):
+            parts.append(describe_deal(deal, i))
+    if regular:
+        parts.extend(["", "ПЕРЕЛЁТЫ ПО ПОРОГАМ"])
+        for i, deal in enumerate(regular, 1):
+            parts.append(describe_deal(deal, i))
+    if notify_hotels:
+        parts.extend(["", "ОТЕЛИ (реальная скидка от обычной цены)"])
+        for i, deal in enumerate(notify_hotels, 1):
+            parts.append(describe_hotel(deal, i))
+    parts.extend(["", "Ничего не бронируется и не оплачивается автоматически."])
+    return "\n".join(parts)
+
+
+def write_report(report):
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    with open(REPORT_PATH, "w", encoding="utf-8") as fh:
+        fh.write(report + "\n")
+
+
+def telegram_chat_id(token, state):
+    chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    if chat:
+        return chat
+    cached = str(state.get("telegram_chat_id") or "").strip()
+    if cached:
+        return cached
+    try:
+        data = json.loads(http_get(f"https://api.telegram.org/bot{token}/getUpdates?timeout=0", retries=0) or "{}")
+        for update in reversed(data.get("result") or []):
+            message = update.get("message") or update.get("channel_post") or {}
+            chat_obj = message.get("chat") or {}
+            if chat_obj.get("id"):
+                found = str(chat_obj["id"])
+                state["telegram_chat_id"] = found
+                return found
+    except Exception as exc:
+        print(f"[warn] telegram getUpdates: {exc}", flush=True)
+    # Общий chat_id уже мог быть найден старым монитором в state/state.json.
+    try:
+        with open(os.path.join(BASE_DIR, "state", "state.json"), "r", encoding="utf-8") as fh:
+            old = json.load(fh)
+        found = str(old.get("telegram_chat_id") or "").strip()
+        if found:
+            state["telegram_chat_id"] = found
+            return found
+    except Exception:
+        pass
+    return ""
+
+
+def send_telegram(text, state):
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        return False
+    chat = telegram_chat_id(token, state)
+    if not chat:
+        print("[warn] telegram: нет chat_id", flush=True)
+        return False
+    chunks = [text[i : i + 3900] for i in range(0, len(text), 3900)]
+    try:
+        for chunk in chunks:
+            payload = json.dumps(
+                {"chat_id": chat, "text": chunk, "disable_web_page_preview": True}
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=payload,
+                headers={"User-Agent": UA, "Content-Type": "application/json", "Accept": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=40) as resp:
+                resp.read()
+        return True
+    except Exception as exc:
+        print(f"[warn] telegram: {exc}", flush=True)
+        return False
+
+
+def create_github_issue(report, local_now):
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not token or not repo:
+        return False
+    if os.environ.get("TRAVEL_REPORT_ISSUE", "1") != "1":
+        return False
+    try:
+        payload = json.dumps(
+            {
+                "title": f"Перелёты {local_now.strftime('%d.%m %H:%M')} (MCO / MIA)",
+                "body": report,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/issues",
+            data=payload,
+            headers={
+                "User-Agent": UA,
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            resp.read()
+        return True
+    except Exception as exc:
+        print(f"[warn] issue: {exc}", flush=True)
+        return False
+
+
+# --------------------------------------------------------------------------
+# Состояние и главный сценарий
+# --------------------------------------------------------------------------
+
+
+def load_state():
+    default = {
+        "seen": {},
+        "last_run": None,
+        "last_auto_run": None,
+        "telegram_chat_id": "",
+        "deals": [],
+        "sources": [],
+        "hotels": [],
+        "hotel_sources": [],
+        "hotel_seen": {},
+        "hotel_history": {},
+        "hotel_ts_cache": {},
+        "thresholds": dict(DEFAULT_THRESHOLDS),
+        "report_updated_at": None,
+        "last_notified_at": None,
+    }
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            for key, value in default.items():
+                data.setdefault(key, value)
+            data.setdefault("seen", {})
+            return data
+    except Exception:
+        pass
+    return default
+
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, STATE_PATH)
+
+
+def time_to_run(local_now, state):
+    if os.environ.get("FORCE_RUN") == "1":
+        return True
+    # Два cron-слота (13:00 и 14:00 UTC) покрывают летнее и зимнее время.
+    if local_now.hour not in (9, 10):
+        return False
+    # Ручной запуск вчера вечером не должен отменять плановый скан утром:
+    # защита от второго слота смотрим только по автоматическим запускам.
+    last_auto = parse_dt(state.get("last_auto_run") or "")
+    if last_auto and last_auto.astimezone(TZ).date() == local_now.date():
+        return False
+    return True
+
+
+def main():
+    now = datetime.now(timezone.utc)
+    local_now = now.astimezone(TZ)
+    state = load_state()
+
+    if not time_to_run(local_now, state):
+        print(f"[info] не окно запуска ({local_now.strftime('%H:%M %Z')}) — пропуск", flush=True)
+        write_summary(f"Не окно запуска ({local_now.strftime('%H:%M %Z')}) — пропуск.")
+        return 0
+
+    source_status = init_source_status()
+    raw = collect_raw(now, source_status)
+    deals = []
+    for row in raw:
+        try:
+            deal = evaluate_item(row, now, local_now, source_status)
+        except Exception as exc:
+            print(f"[warn] ошибка разбора {row.get('link')}: {exc}", flush=True)
+            deal = None
+        if deal:
+            deals.append(deal)
+
+    try:
+        google_deals, google_status = fetch_google_flights_explore(now, local_now)
+    except Exception as exc:
+        print(f"[warn] Google Flights Explore упал: {exc}", flush=True)
+        google_deals = []
+        google_status = {
+            "name": "Google Flights Explore",
+            "status": "error",
+            "found": 0,
+            "note": "ошибка живого поиска",
+        }
+    source_status["Google Flights Explore"] = google_status
+    deals.extend(google_deals)
+    deals = dedupe_deals(deals)
+
+    try:
+        hotels, hotel_status_map = scan_hotels(now, local_now, state)
+    except Exception as exc:
+        print(f"[warn] скан отелей упал: {exc}", flush=True)
+        hotels = []
+        hotel_status_map = init_hotel_source_status()
+        for name in HOTEL_SOURCE_NAMES:
+            hotel_status_map[name] = {
+                "name": name,
+                "status": "error",
+                "found": 0,
+                "note": "ошибка скана отелей",
+            }
+    hotel_sources = [hotel_status_map[name] for name in HOTEL_SOURCE_NAMES]
+
+    # Отчёт: только то, что проходит порог (mistake — вне порогов) и ещё не отправлялось
+    # либо подешевело больше чем на 5%.
+    seen = state.setdefault("seen", {})
+    notify_deals = []
+    for deal in deals:
+        threshold_pass = deal.get("mistake") or (deal.get("price_usd") or 1e9) <= DEFAULT_THRESHOLDS.get(
+            deal.get("region"), 0
+        )
+        if not threshold_pass:
+            continue
+        key = f"{deal['origin']}-{deal['destination']}-{deal['depart_date']}-{deal['return_date']}"
+        old = seen.get(key)
+        if old:
+            old_price = old.get("price")
+            if old_price is not None and deal["price_usd"] >= float(old_price) * PRICE_DROP_REPEAT:
+                continue
+        notify_deals.append(deal)
+
+    hotel_seen = state.setdefault("hotel_seen", {})
+    notify_hotels = []
+    for hotel in hotels:
+        key = hotel.get("key") or hotel_history_key(
+            hotel.get("city") or "",
+            hotel.get("hotel") or "",
+            date.fromisoformat(hotel.get("checkin") or date.today().isoformat()),
+            date.fromisoformat(hotel.get("checkout") or date.today().isoformat()),
+        )
+        hotel["key"] = key
+        old = hotel_seen.get(key)
+        if old:
+            old_price = old.get("price")
+            if old_price is not None and hotel["price_per_night"] >= float(old_price) * PRICE_DROP_REPEAT:
+                continue
+        notify_hotels.append(hotel)
+
+    state["last_run"] = now.isoformat()
+    if os.environ.get("FORCE_RUN") != "1":
+        state["last_auto_run"] = now.isoformat()
+    state["deals"] = deals
+    state["sources"] = [source_status[name] for name in SOURCE_NAMES]
+    state["hotels"] = hotels
+    state["hotel_sources"] = hotel_sources
+    state["thresholds"] = dict(DEFAULT_THRESHOLDS)
+    state["report_updated_at"] = now.isoformat()
+    state["manual_run"] = os.environ.get("FORCE_RUN") == "1"
+
+    delivered = False
+    if notify_deals or notify_hotels:
+        report = build_report(notify_deals, notify_hotels, local_now)
+        write_report(report)
+        delivered = send_telegram(report, state)
+        write_summary(
+            "Доставка: " + ("Telegram" if delivered else "issue в GitHub (Telegram не сработал или не настроен)")
+        )
+        if not delivered:
+            create_github_issue(report, local_now)
+        for deal in notify_deals:
+            key = f"{deal['origin']}-{deal['destination']}-{deal['depart_date']}-{deal['return_date']}"
+            old = seen.get(key) or {}
+            seen[key] = {
+                "first": old.get("first") or now.isoformat(),
+                "notified": now.isoformat(),
+                "price": deal["price_usd"],
+                "title": f"{deal['origin']}-{deal['destination']} {deal['depart_date']}",
+            }
+        for hotel in notify_hotels:
+            key = hotel["key"]
+            old = hotel_seen.get(key) or {}
+            hotel_seen[key] = {
+                "first": old.get("first") or now.isoformat(),
+                "notified": now.isoformat(),
+                "price": hotel["price_per_night"],
+                "title": f"{hotel.get('hotel')} {hotel.get('city')} {hotel.get('checkin')}",
+            }
+        state["last_notified_at"] = now.isoformat()
+        write_summary("\n---\n\n" + report)
+        print(report, flush=True)
+    else:
+        print("[info] ничего нового не прошло фильтр; в чат не пишем", flush=True)
+        write_summary("В чат не пишем: нет новых предложений, прошедших фильтр.")
+
+    # чистим старые записи seen
+    for key in list(seen.keys()):
+        first = parse_dt(seen[key].get("first") or "")
+        if first and (now - first).days > SEEN_TTL_DAYS * 3:
+            seen.pop(key, None)
+    for key in list(hotel_seen.keys()):
+        first = parse_dt(hotel_seen[key].get("first") or "")
+        if first and (now - first).days > SEEN_TTL_DAYS * 3:
+            hotel_seen.pop(key, None)
+
+    save_state(state)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

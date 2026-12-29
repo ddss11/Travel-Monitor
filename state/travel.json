@@ -1,0 +1,100 @@
+{
+ "deals": [],
+ "hotel_history": {},
+ "hotel_seen": {},
+ "hotel_sources": [
+  {
+   "found": 0,
+   "name": "Google Hotels",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Booking.com",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Expedia",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Hotels.com",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  }
+ ],
+ "hotel_ts_cache": {},
+ "hotels": [],
+ "last_auto_run": null,
+ "last_notified_at": null,
+ "last_run": null,
+ "report_updated_at": null,
+ "seen": {},
+ "sources": [
+  {
+   "found": 0,
+   "name": "Google Flights Explore",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Skyscanner",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Secret Flying",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "The Flight Deal",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "FareDealAlert",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Thrifty Traveler",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Going",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Jack's Flight Club",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Travelzoo",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  }
+ ],
+ "telegram_chat_id": "",
+ "thresholds": {
+  "caribbean_latam": 250,
+  "europe": 450,
+  "us": 150
+ }
+}

@@ -1,0 +1,863 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0f18">
+<title>Мониторинг путешествий · MCO / MIA</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #080d15;
+    --panel: #101927;
+    --panel-2: #142033;
+    --border: #22314a;
+    --border-soft: #1a2940;
+    --text: #eef4ff;
+    --muted: #94a6c0;
+    --faint: #6f819d;
+    --accent: #65c8ff;
+    --accent-2: #3b82f6;
+    --ok: #37d99a;
+    --warn: #f7b955;
+    --danger: #ff7a7a;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    background:
+      radial-gradient(900px 420px at 15% -10%, rgba(59, 130, 246, .24), transparent 65%),
+      radial-gradient(700px 360px at 95% 0%, rgba(101, 200, 255, .13), transparent 60%),
+      var(--bg);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 22px 16px 56px; }
+
+  .hero { padding: 8px 2px 18px; }
+  .hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .mark {
+    width: 44px; height: 44px; border-radius: 14px; flex: none;
+    display: grid; place-items: center;
+    background: linear-gradient(145deg, rgba(101, 200, 255, .24), rgba(59, 130, 246, .12));
+    border: 1px solid rgba(101, 200, 255, .34);
+    color: var(--accent);
+  }
+  .eyebrow { color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .13em; margin-bottom: 3px; }
+  h1 { margin: 0; font-size: clamp(23px, 5vw, 30px); line-height: 1.12; letter-spacing: -.025em; }
+  .hero-sub { color: var(--muted); font-size: 14px; margin: 12px 2px 16px; max-width: 680px; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    border: 1px solid var(--border); background: rgba(16, 25, 39, .75);
+    color: var(--muted); border-radius: 999px; padding: 7px 11px;
+    font-size: 12px; max-width: 100%;
+  }
+  .status-pill span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 4px rgba(55, 217, 154, .12); }
+  .dot.wait { background: var(--warn); box-shadow: 0 0 0 4px rgba(247, 185, 85, .12); }
+
+  .controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .segmented { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--border-soft); border-radius: 13px; background: rgba(9, 15, 25, .72); }
+  .seg {
+    appearance: none; border: 0; background: transparent; color: var(--muted);
+    padding: 8px 12px; border-radius: 9px; font-size: 13px; font-weight: 600; white-space: nowrap;
+  }
+  .seg.active { background: var(--panel-2); color: var(--text); box-shadow: 0 1px 0 rgba(255,255,255,.04) inset; }
+  .primary {
+    appearance: none; border: 1px solid rgba(101, 200, 255, .5);
+    background: linear-gradient(180deg, #2f7cc7, #2364a8);
+    color: #fff; border-radius: 12px; padding: 10px 15px; font-size: 14px; font-weight: 700;
+    box-shadow: 0 8px 22px rgba(35, 100, 168, .22);
+  }
+  .primary:active { transform: scale(.98); }
+
+  .tabs {
+    display: flex; gap: 4px; overflow-x: auto; margin: 6px 0 18px; padding: 4px;
+    border: 1px solid var(--border-soft); border-radius: 14px; background: rgba(9, 15, 25, .64);
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    appearance: none; border: 0; background: transparent; color: var(--muted);
+    padding: 9px 13px; border-radius: 10px; font-size: 13px; font-weight: 650; white-space: nowrap;
+  }
+  .tab.active { background: var(--panel-2); color: var(--text); }
+  .panel.hidden { display: none; }
+
+  .card {
+    background: linear-gradient(180deg, rgba(20, 32, 51, .92), rgba(16, 25, 39, .92));
+    border: 1px solid var(--border); border-radius: 18px;
+    padding: 15px; margin-bottom: 14px;
+  }
+  .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .section-head h2, .list-head h2, footer h2 { margin: 0; font-size: 15px; letter-spacing: -.01em; }
+  .section-head p { margin: 4px 0 0; color: var(--faint); font-size: 12px; }
+  .ghost {
+    appearance: none; background: transparent; border: 1px solid var(--border); color: var(--muted);
+    border-radius: 9px; padding: 6px 10px; font-size: 12px; white-space: nowrap;
+  }
+  .threshold-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .threshold-grid label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .money-input { display: flex; align-items: center; gap: 4px; border: 1px solid var(--border); background: #0c1522; border-radius: 11px; padding: 3px 10px; }
+  .money-input span { color: var(--faint); font-size: 14px; }
+  .money-input input {
+    width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text);
+    padding: 7px 0; font-size: 16px; font-weight: 700;
+  }
+  .money-input:focus-within { border-color: rgba(101, 200, 255, .62); box-shadow: 0 0 0 3px rgba(101, 200, 255, .09); }
+
+  .list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 18px 2px 10px; }
+  .count { color: var(--muted); font-size: 12px; border: 1px solid var(--border-soft); border-radius: 999px; padding: 4px 9px; background: rgba(9, 15, 25, .5); }
+
+  .deal {
+    position: relative; overflow: hidden;
+    border: 1px solid var(--border); border-radius: 18px; padding: 15px;
+    background: linear-gradient(160deg, rgba(20, 32, 51, .97), rgba(13, 22, 36, .97));
+    margin-bottom: 12px;
+  }
+  .deal::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, transparent, rgba(101, 200, 255, .55), transparent); opacity: .6; }
+  .deal.deal-mistake { border-color: rgba(255, 122, 122, .48); }
+  .deal.deal-mistake::before { background: linear-gradient(90deg, transparent, rgba(255, 122, 122, .85), transparent); opacity: 1; }
+  .deal-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 5px; max-width: 68%; }
+  .badge {
+    display: inline-flex; align-items: center; border-radius: 999px; padding: 4px 8px;
+    font-size: 10.5px; font-weight: 750; letter-spacing: .02em;
+    border: 1px solid var(--border); color: var(--muted); background: rgba(8, 13, 21, .45);
+  }
+  .badge.mistake { color: #ffd5d5; border-color: rgba(255, 122, 122, .55); background: rgba(255, 122, 122, .15); }
+  .badge.region { color: #cfe4ff; border-color: rgba(101, 200, 255, .28); background: rgba(101, 200, 255, .08); }
+  .badge.origin { color: #fff; border-color: rgba(255, 255, 255, .18); }
+  .badge.warn { color: #ffe3ad; border-color: rgba(247, 185, 85, .42); background: rgba(247, 185, 85, .11); }
+  .price-wrap { text-align: right; flex: none; }
+  .price { font-size: 31px; line-height: 1; font-weight: 800; letter-spacing: -.045em; color: #fff; }
+  .price-note { color: var(--faint); font-size: 10.5px; margin-top: 5px; white-space: nowrap; }
+  .deal-mistake .price { color: #ffd9d9; }
+  .route { margin-top: 13px; font-size: 19px; font-weight: 780; letter-spacing: -.02em; }
+  .route .arrow { color: var(--accent); font-weight: 500; padding: 0 4px; }
+  .dest { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--border-soft); }
+  .meta-grid .label { display: block; color: var(--faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; margin-bottom: 2px; }
+  .meta-grid .value { display: block; color: #dfe9fa; font-size: 13px; font-weight: 600; }
+  .warn-line { margin-top: 11px; color: #ffe0a6; font-size: 12.5px; background: rgba(247, 185, 85, .09); border: 1px solid rgba(247, 185, 85, .26); border-radius: 10px; padding: 8px 10px; }
+  .deal-foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+  .checkline { color: var(--faint); font-size: 11.5px; display: flex; align-items: center; gap: 6px; }
+  .check-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+  .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .btn-link {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    background: #245b9d; border: 1px solid rgba(101, 200, 255, .42); color: #fff;
+    border-radius: 10px; padding: 8px 12px; font-size: 12.5px; font-weight: 700;
+  }
+  .btn-link:hover { text-decoration: none; background: #2a67b1; }
+  .ghost-link { color: var(--muted); font-size: 12px; }
+  .sources-line { color: var(--faint); font-size: 11px; margin-top: 9px; }
+
+  .empty {
+    border: 1px dashed var(--border); border-radius: 18px; padding: 26px 18px; text-align: center;
+    background: rgba(16, 25, 39, .5);
+  }
+  .empty-icon { width: 42px; height: 42px; margin: 0 auto 10px; color: var(--accent); opacity: .85; }
+  .empty h3 { margin: 0 0 5px; font-size: 16px; }
+  .empty p { margin: 0 auto; color: var(--muted); font-size: 13px; max-width: 440px; }
+  .placeholder { padding: 26px 18px; text-align: center; }
+  .placeholder .empty-icon { margin-bottom: 12px; }
+  .placeholder h2 { margin: 0 0 6px; font-size: 18px; }
+  .placeholder p { margin: 0 auto; color: var(--muted); font-size: 13px; max-width: 460px; }
+
+  footer { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--border-soft); }
+  .sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .source { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; border: 1px solid var(--border-soft); border-radius: 12px; background: rgba(10, 17, 28, .5); }
+  .source-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; flex: none; background: var(--faint); }
+  .source-dot.ok { background: var(--ok); }
+  .source-dot.empty { background: var(--warn); }
+  .source-dot.err { background: var(--danger); }
+  .source-body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .source-body a { color: #dce9fb; font-size: 12.5px; font-weight: 650; }
+  .source-body span { color: var(--faint); font-size: 10.5px; overflow-wrap: anywhere; }
+  .footnote { color: var(--faint); font-size: 11.5px; margin: 14px 2px 0; }
+  .footnote b { color: var(--muted); font-weight: 650; }
+  .footer-subhead { margin: 20px 0 0; font-size: 13px; color: var(--muted); font-weight: 700; }
+  .hidden { display: none !important; }
+
+  .deal.hotel-card::before { background: linear-gradient(90deg, transparent, rgba(55, 217, 154, .7), transparent); opacity: .9; }
+  .badge.discount { color: #d8ffef; border-color: rgba(55, 217, 154, .5); background: rgba(55, 217, 154, .14); }
+  .hotel-name { margin: 13px 0 2px; font-size: 19px; line-height: 1.25; font-weight: 780; letter-spacing: -.02em; }
+  .hotel-location { color: var(--muted); font-size: 13px; }
+  .hotel-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--border-soft); }
+  .hotel-stats .label { display: block; color: var(--faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; margin-bottom: 2px; }
+  .hotel-stats .value { display: block; color: #dfe9fa; font-size: 13px; font-weight: 650; }
+  .hotel-stats .value.good { color: #a9f5d4; }
+  .hotel-usual { color: var(--muted); font-size: 12.5px; margin-top: 11px; background: rgba(101, 200, 255, .06); border: 1px solid rgba(101, 200, 255, .18); border-radius: 10px; padding: 8px 10px; }
+
+  @media (max-width: 560px) {
+    .wrap { padding: 16px 12px 44px; }
+    .hero-top { align-items: flex-start; }
+    .status-pill { max-width: 100%; }
+    .controls { align-items: stretch; }
+    .segmented { width: 100%; }
+    .seg { flex: 1; padding: 9px 6px; font-size: 12px; }
+    .primary { width: 100%; }
+    .threshold-grid { grid-template-columns: 1fr; }
+    .sources { grid-template-columns: 1fr; }
+    .badges { max-width: 64%; }
+    .price { font-size: 28px; }
+    .meta-grid, .hotel-stats { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="hero-top">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3.5 12.5 21 4l-4.2 16.5-4.4-6.1-4.7 2.7.4-4.9z"/>
+            <path d="m12.4 14.4 3.2-3.1"/>
+          </svg>
+        </div>
+        <div>
+          <div class="eyebrow">TRAVEL WATCH · MCO / MIA</div>
+          <h1>Мониторинг путешествий</h1>
+        </div>
+      </div>
+      <div class="status-pill" title="Последняя проверка">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Загрузка…</span>
+      </div>
+    </div>
+    <p class="hero-sub">St. Cloud / Lake Nona · America/New_York · ежедневный скан около 9:00. В чат уходит только то, что прошло фильтр; пустых отчётов нет.</p>
+    <div class="controls">
+      <div class="segmented" id="originFilter" role="group" aria-label="Аэропорт вылета">
+        <button class="seg active" type="button" data-origin="ALL">Все</button>
+        <button class="seg" type="button" data-origin="MCO">MCO · Orlando</button>
+        <button class="seg" type="button" data-origin="MIA">MIA · Miami</button>
+      </div>
+      <button class="primary" id="checkNow" type="button">Проверить сейчас</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Разделы спейса">
+    <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="flights">Перелёты</button>
+    <button class="tab" type="button" role="tab" aria-selected="false" data-tab="hotels">Отели</button>
+    <button class="tab" type="button" role="tab" aria-selected="false" data-tab="chase">За поинты Chase</button>
+    <button class="tab" type="button" role="tab" aria-selected="false" data-tab="saved">Сохранённые</button>
+  </nav>
+
+  <main>
+    <section class="panel" id="panel-flights" role="tabpanel">
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h2>Пороги цены</h2>
+            <p>Туда-обратно, за человека. Mistake / error fares показываются вне порогов.</p>
+          </div>
+          <button class="ghost" id="resetThresholds" type="button">Сбросить</button>
+        </div>
+        <div class="threshold-grid">
+          <label for="th-us">США
+            <span class="money-input"><span>$</span><input id="th-us" type="number" min="0" step="10" inputmode="numeric"></span>
+          </label>
+          <label for="th-caribbean_latam">Карибы / Латинская Америка
+            <span class="money-input"><span>$</span><input id="th-caribbean_latam" type="number" min="0" step="10" inputmode="numeric"></span>
+          </label>
+          <label for="th-europe">Европа
+            <span class="money-input"><span>$</span><input id="th-europe" type="number" min="0" step="10" inputmode="numeric"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="list-head">
+        <h2>Найденные перелёты</h2>
+        <span class="count" id="dealCount">—</span>
+      </div>
+      <div id="deals"></div>
+    </section>
+
+    <section class="panel hidden" id="panel-hotels" role="tabpanel">
+      <div class="list-head">
+        <h2>Сильные цены на отели</h2>
+        <span class="count" id="hotelCount">—</span>
+      </div>
+      <div id="hotels"></div>
+    </section>
+
+    <section class="panel hidden" id="panel-chase" role="tabpanel">
+      <div class="card placeholder">
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/>
+            <path d="M6.5 15h4"/>
+          </svg>
+        </div>
+        <h2>За поинты Chase</h2>
+        <p>Вкладка готова. Award-варианты через партнёров Ultimate Rewards, базовая оценка 1.25 ¢ и поле баланса появятся здесь после подключения раздела.</p>
+      </div>
+    </section>
+
+    <section class="panel hidden" id="panel-saved" role="tabpanel">
+      <div class="card placeholder">
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.2L5 21V4.5a1 1 0 0 1 1-1z"/>
+          </svg>
+        </div>
+        <h2>Сохранённые</h2>
+        <p>Вкладка готова. Сохранение предложений, заметки и история цен появятся здесь после подключения избранного.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <h2>Источники</h2>
+    <div class="sources" id="sources"></div>
+    <h3 class="footer-subhead">Источники отелей</h3>
+    <div class="sources" id="hotelSources"></div>
+    <p class="footnote">
+      <b>Ежедневный скан:</b> 9:00 America/New_York. Цены проверяются вживую; если цена ушла, предложение не присылается.
+      Кнопка «Проверить сейчас» открывает ручной запуск проверки в GitHub Actions. Ничего не бронируется и не оплачивается автоматически.
+    </p>
+  </footer>
+</div>
+
+<script>
+const GITHUB_RAW = "https://raw.githubusercontent.com/ddss11/Deal-Glitch-Monitor/data/";
+const ACTIONS_URL = "https://github.com/ddss11/Deal-Glitch-Monitor/actions/workflows/travel.yml";
+const STORAGE_KEY = "travelThresholdsV1";
+const DEFAULT_THRESHOLDS = { us: 150, caribbean_latam: 250, europe: 450 };
+const THRESHOLD_KEYS = ["us", "caribbean_latam", "europe"];
+
+const SOURCE_DEFS = [
+  { name: "Google Flights Explore", url: "https://www.google.com/travel/explore" },
+  { name: "Skyscanner", url: "https://www.skyscanner.com/" },
+  { name: "Secret Flying", url: "https://www.secretflying.com/" },
+  { name: "The Flight Deal", url: "https://www.theflightdeal.com/" },
+  { name: "FareDealAlert", url: "https://faredealalert.com/" },
+  { name: "Thrifty Traveler", url: "https://thriftytraveler.com/" },
+  { name: "Going", url: "https://www.going.com/" },
+  { name: "Jack's Flight Club", url: "https://jacksflightclub.com/" },
+  { name: "Travelzoo", url: "https://www.travelzoo.com/" }
+];
+
+const REGION_LABELS = {
+  us: "США",
+  caribbean_latam: "Карибы / Латинская Америка",
+  europe: "Европа"
+};
+
+const HOTEL_REGION_LABELS = {
+  caribbean: "Карибы",
+  mexico: "Мексика",
+  europe: "Европа",
+  us: "США"
+};
+
+const HOTEL_SOURCE_DEFS = [
+  { name: "Google Hotels", url: "https://www.google.com/travel/search?q=hotels" },
+  { name: "Booking.com", url: "https://www.booking.com/" },
+  { name: "Expedia", url: "https://www.expedia.com/" },
+  { name: "Hotels.com", url: "https://www.hotels.com/" }
+];
+
+let state = { deals: [], sources: [], hotels: [], hotel_sources: [], last_run: null };
+let thresholds = loadThresholds();
+let originFilter = "ALL";
+
+const dealsEl = document.getElementById("deals");
+const countEl = document.getElementById("dealCount");
+const hotelsEl = document.getElementById("hotels");
+const hotelCountEl = document.getElementById("hotelCount");
+const sourcesEl = document.getElementById("sources");
+const hotelSourcesEl = document.getElementById("hotelSources");
+const statusDot = document.getElementById("statusDot");
+const statusText = document.getElementById("statusText");
+
+function esc(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[ch]));
+}
+
+function safeUrl(url) {
+  const value = String(url || "").trim();
+  return /^https?:\/\//i.test(value) ? esc(value) : "#";
+}
+
+function loadThresholds() {
+  const fallback = { ...DEFAULT_THRESHOLDS };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+    const saved = JSON.parse(raw);
+    for (const key of THRESHOLD_KEYS) {
+      const value = Number(saved && saved[key]);
+      if (Number.isFinite(value) && value >= 0) fallback[key] = Math.round(value);
+    }
+  } catch (err) {
+    // localStorage может быть недоступен
+  }
+  return fallback;
+}
+
+function saveThresholds() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(thresholds));
+  } catch (err) {
+    // ignore
+  }
+}
+
+async function getText(path) {
+  const sources = [
+    GITHUB_RAW + path + "?t=" + Date.now(),
+    path + "?t=" + Date.now()
+  ];
+  for (const url of sources) {
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (res.ok) return await res.text();
+    } catch (err) {
+      // пробуем следующий источник
+    }
+  }
+  return null;
+}
+
+function formatLocal(iso) {
+  try {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return String(iso || "");
+    return date.toLocaleString("ru-RU", {
+      timeZone: "America/New_York",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  } catch (err) {
+    return String(iso || "");
+  }
+}
+
+function formatDate(iso) {
+  try {
+    const date = new Date(String(iso).slice(0, 10) + "T12:00:00Z");
+    if (Number.isNaN(date.getTime())) return String(iso || "");
+    return new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "UTC",
+      day: "numeric",
+      month: "short",
+      year: "numeric"
+    }).format(date);
+  } catch (err) {
+    return String(iso || "");
+  }
+}
+
+function plural(n, one, few, many) {
+  const abs = Math.abs(Number(n) || 0);
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
+  return many;
+}
+
+function regionLabel(region) {
+  return REGION_LABELS[region] || "Другое";
+}
+
+function passesThreshold(deal) {
+  if (deal && deal.mistake) return true;
+  const region = deal && deal.region;
+  const price = Number(deal && deal.price_usd);
+  if (!region || !Number.isFinite(price)) return false;
+  if (!Number.isFinite(Number(thresholds[region]))) return false;
+  return price <= Number(thresholds[region]);
+}
+
+function renderStatus() {
+  if (state.last_run) {
+    statusDot.className = "dot ok";
+    statusText.textContent = "Последняя проверка: " + formatLocal(state.last_run) + " (NY)";
+  } else {
+    statusDot.className = "dot wait";
+    statusText.textContent = "Проверок ещё не было — первый запуск в 9:00 America/New_York";
+  }
+}
+
+function emptyState(title, text) {
+  return (
+    '<div class="empty">' +
+      '<div class="empty-icon" aria-hidden="true">' +
+        '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M3.5 12.5 21 4l-4.2 16.5-4.4-6.1-4.7 2.7.4-4.9z"/>' +
+        '</svg>' +
+      '</div>' +
+      '<h3>' + esc(title) + '</h3>' +
+      '<p>' + esc(text) + '</p>' +
+    '</div>'
+  );
+}
+
+function renderDeals() {
+  const all = Array.isArray(state.deals) ? state.deals : [];
+  const visible = all
+    .filter((deal) => deal && (originFilter === "ALL" || deal.origin === originFilter))
+    .filter(passesThreshold)
+    .sort((a, b) => {
+      const mistakeDiff = (b.mistake ? 1 : 0) - (a.mistake ? 1 : 0);
+      if (mistakeDiff !== 0) return mistakeDiff;
+      return Number(a.price_usd || 0) - Number(b.price_usd || 0);
+    });
+
+  countEl.textContent = visible.length
+    ? visible.length + " " + plural(visible.length, "предложение", "предложения", "предложений")
+    : "Нет подходящих";
+
+  if (!visible.length) {
+    if (!all.length) {
+      dealsEl.innerHTML = emptyState(
+        "Пока нет данных",
+        "Первый ежедневный скан запустится около 9:00 America/New_York. Кнопка «Проверить сейчас» запускает проверку вручную."
+      );
+    } else {
+      dealsEl.innerHTML = emptyState(
+        "Подходящих перелётов нет",
+        "За последнюю проверку ничего не прошло пороги. Если ничего не прошло фильтр, отчёт в чат не присылается."
+      );
+    }
+    return;
+  }
+
+  dealsEl.innerHTML = visible.map((deal) => {
+    const price = "$" + new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Number(deal.price_usd));
+    const nights = plural(Number(deal.nights), "ночь", "ночи", "ночей");
+    const stops = deal.stops === 0
+      ? "Прямой"
+      : (deal.stops == null ? "Пересадки уточнить" : "С пересадкой: " + esc(deal.stops));
+    const sources = (Array.isArray(deal.sources) && deal.sources.length ? deal.sources : [deal.source]).filter(Boolean);
+    const booking = deal.booking_url || deal.url || "";
+    const sourceUrl = deal.url || "";
+    const badges = [];
+    if (deal.mistake) badges.push('<span class="badge mistake">Mistake / Error fare</span>');
+    badges.push('<span class="badge region">' + esc(regionLabel(deal.region)) + '</span>');
+    badges.push('<span class="badge origin">' + esc(deal.origin || "") + '</span>');
+    if (deal.inconvenient_dates) badges.push('<span class="badge warn">Неудобные даты</span>');
+    return (
+      '<article class="deal' + (deal.mistake ? ' deal-mistake' : '') + '">' +
+        '<div class="deal-top">' +
+          '<div class="badges">' + badges.join("") + '</div>' +
+          '<div class="price-wrap">' +
+            '<div class="price">' + esc(price) + '</div>' +
+            '<div class="price-note">туда-обратно · за человека</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="route">' + esc(deal.origin || "") + '<span class="arrow">→</span>' + esc(deal.destination || "") + '</div>' +
+        '<div class="dest">' + esc(deal.destination_city || deal.destination || "") +
+          (deal.destination_country && deal.destination_country !== deal.destination_city
+            ? ", " + esc(deal.destination_country)
+            : "") +
+        '</div>' +
+        '<div class="meta-grid">' +
+          '<div><span class="label">Даты</span><span class="value">' +
+            esc(formatDate(deal.depart_date)) + ' – ' + esc(formatDate(deal.return_date)) + ' · ' + esc(nights) +
+          '</span></div>' +
+          '<div><span class="label">Авиакомпания</span><span class="value">' + esc(deal.airline || "не указана") + '</span></div>' +
+          '<div><span class="label">Маршрут</span><span class="value">' + stops + '</span></div>' +
+          '<div><span class="label">Вылет</span><span class="value">' + esc(deal.origin || "") + ' · ' + esc(deal.origin_city || "") + '</span></div>' +
+        '</div>' +
+        (deal.inconvenient_dates && deal.inconvenient_reason
+          ? '<div class="warn-line">' + esc(deal.inconvenient_reason) + '</div>'
+          : "") +
+        '<div class="deal-foot">' +
+          '<div class="checkline"><span class="check-dot"></span>Цена проверена: ' +
+            esc(deal.price_source || "источник") + ' · ' + esc(formatLocal(deal.price_checked_at)) + ' (NY)' +
+          '</div>' +
+          '<div class="actions">' +
+            (booking ? '<a class="btn-link" href="' + safeUrl(booking) + '" target="_blank" rel="noopener">Открыть бронирование ↗</a>' : "") +
+            (sourceUrl && sourceUrl !== booking
+              ? '<a class="ghost-link" href="' + safeUrl(sourceUrl) + '" target="_blank" rel="noopener">Источник ↗</a>'
+              : "") +
+          '</div>' +
+        '</div>' +
+        (sources.length > 1 ? '<div class="sources-line">Найдено в: ' + esc(sources.join(", ")) + '</div>' : "") +
+      '</article>'
+    );
+  }).join("");
+}
+
+function formatMoney(value) {
+  const n = Number(value) || 0;
+  const digits = Math.abs(n - Math.round(n)) < 0.01 ? 0 : 2;
+  return "$" + new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits
+  }).format(n);
+}
+
+function hotelRegionLabel(region) {
+  return HOTEL_REGION_LABELS[region] || "Направление";
+}
+
+function hotelEmptyState(title, text) {
+  return (
+    '<div class="empty">' +
+      '<div class="empty-icon" aria-hidden="true">' +
+        '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/>' +
+          '<path d="M16 9h2a2 2 0 0 1 2 2v10"/><path d="M2 21h20"/>' +
+          '<path d="M8 7h1M12 7h1M8 11h1M12 11h1M8 15h1M12 15h1"/>' +
+        '</svg>' +
+      '</div>' +
+      '<h3>' + esc(title) + '</h3>' +
+      '<p>' + esc(text) + '</p>' +
+    '</div>'
+  );
+}
+
+function renderHotels() {
+  const all = Array.isArray(state.hotels) ? state.hotels : [];
+  const visible = all
+    .filter((hotel) => hotel && Number(hotel.discount_pct) >= 20)
+    .sort((a, b) => {
+      const discountDiff = Number(b.discount_pct || 0) - Number(a.discount_pct || 0);
+      if (discountDiff !== 0) return discountDiff;
+      return Number(a.price_per_night || 0) - Number(b.price_per_night || 0);
+    });
+
+  hotelCountEl.textContent = visible.length
+    ? visible.length + " " + plural(visible.length, "предложение", "предложения", "предложений")
+    : "Нет подходящих";
+
+  if (!visible.length) {
+    if (!all.length) {
+      hotelsEl.innerHTML = hotelEmptyState(
+        "Пока нет данных по отелям",
+        "Ежедневный скан проверяет Google Hotels, Booking.com, Expedia и Hotels.com. Показываются только отели с реальной скидкой от обычной цены этого же отеля."
+      );
+    } else {
+      hotelsEl.innerHTML = hotelEmptyState(
+        "Подходящих отелей нет",
+        "За последнюю проверку не нашлось сильных скидок от обычной цены отеля. Если ничего не прошло фильтр, отчёт в чат не присылается."
+      );
+    }
+    return;
+  }
+
+  hotelsEl.innerHTML = visible.map((hotel) => {
+    const nights = Number(hotel.nights) || 7;
+    const nightsTxt = plural(nights, "ночь", "ночи", "ночей");
+    const discount = Number(hotel.discount_pct) || 0;
+    const sources = (Array.isArray(hotel.sources) && hotel.sources.length ? hotel.sources : [hotel.source]).filter(Boolean);
+    const url = hotel.url || "";
+    const label = hotel.label || (discount >= 30 ? "GREAT DEAL" : "DEAL");
+    return (
+      '<article class="deal hotel-card">' +
+        '<div class="deal-top">' +
+          '<div class="badges">' +
+            '<span class="badge discount">−' + esc(discount) + '% от обычной цены</span>' +
+            '<span class="badge region">' + esc(hotelRegionLabel(hotel.region)) + '</span>' +
+            '<span class="badge origin">' + esc(hotel.guests || 2) + ' взрослых</span>' +
+          '</div>' +
+          '<div class="price-wrap">' +
+            '<div class="price">' + esc(formatMoney(hotel.price_per_night)) + '</div>' +
+            '<div class="price-note">за ночь · ' + esc(label) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<h3 class="hotel-name">' + esc(hotel.hotel || "Отель") + '</h3>' +
+        '<div class="hotel-location">' + esc(hotel.city || "") +
+          (hotel.country && hotel.country !== hotel.city ? ', ' + esc(hotel.country) : "") +
+        '</div>' +
+        '<div class="hotel-stats">' +
+          '<div><span class="label">Даты</span><span class="value">' +
+            esc(formatDate(hotel.checkin)) + ' – ' + esc(formatDate(hotel.checkout)) +
+          '</span></div>' +
+          '<div><span class="label">За весь срок</span><span class="value good">' +
+            esc(formatMoney(hotel.price_total)) + ' · ' + esc(nightsTxt) +
+          '</span></div>' +
+          '<div><span class="label">Обычная цена</span><span class="value">' +
+            esc(formatMoney(hotel.usual_price_per_night)) + '/ночь' +
+          '</span></div>' +
+          '<div><span class="label">Обычно за срок</span><span class="value">' +
+            esc(formatMoney(hotel.usual_price_total)) + ' · ' + esc(nightsTxt) +
+          '</span></div>' +
+        '</div>' +
+        '<div class="hotel-usual">Обычная цена для сравнения: ' +
+          esc(formatMoney(hotel.usual_price_per_night)) + '/ночь · ' +
+          esc(formatMoney(hotel.usual_price_total)) + ' за ' + esc(nightsTxt) +
+          ' · ' + esc(hotel.usual_basis || "обычная цена отеля") +
+        '</div>' +
+        '<div class="deal-foot">' +
+          '<div class="checkline"><span class="check-dot"></span>Цена проверена: ' +
+            esc(hotel.price_source || hotel.source || "источник") + ' · ' +
+            esc(formatLocal(hotel.price_checked_at)) + ' (NY)' +
+          '</div>' +
+          '<div class="actions">' +
+            (url ? '<a class="btn-link" href="' + safeUrl(url) + '" target="_blank" rel="noopener">Открыть отель ↗</a>' : "") +
+          '</div>' +
+        '</div>' +
+        (sources.length > 1 ? '<div class="sources-line">Найдено в: ' + esc(sources.join(", ")) + '</div>' : "") +
+      '</article>'
+    );
+  }).join("");
+}
+
+function renderSources() {
+  const byName = {};
+  (Array.isArray(state.sources) ? state.sources : []).forEach((item) => {
+    if (item && item.name) byName[item.name] = item;
+  });
+  sourcesEl.innerHTML = SOURCE_DEFS.map((def) => {
+    const item = byName[def.name];
+    const status = item && item.status ? item.status : "not_run";
+    const dotClass = status === "ok" ? "ok" : status === "error" ? "err" : status === "empty" ? "empty" : "";
+    let note = item && item.note ? item.note : "нет данных";
+    if (item && item.status === "ok" && item.found) note = item.found + " " + plural(item.found, "пост", "поста", "постов");
+    return (
+      '<div class="source">' +
+        '<span class="source-dot ' + dotClass + '"></span>' +
+        '<div class="source-body">' +
+          '<a href="' + safeUrl(def.url) + '" target="_blank" rel="noopener">' + esc(def.name) + '</a>' +
+          '<span>' + esc(note) + '</span>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join("");
+}
+
+function renderHotelSources() {
+  const byName = {};
+  (Array.isArray(state.hotel_sources) ? state.hotel_sources : []).forEach((item) => {
+    if (item && item.name) byName[item.name] = item;
+  });
+  hotelSourcesEl.innerHTML = HOTEL_SOURCE_DEFS.map((def) => {
+    const item = byName[def.name];
+    const status = item && item.status ? item.status : "not_run";
+    const dotClass = status === "ok" ? "ok" : status === "error" ? "err" : status === "empty" ? "empty" : "";
+    let note = item && item.note ? item.note : "нет данных";
+    if (item && item.status === "ok" && item.found) {
+      note = item.found + " " + plural(item.found, "вариант", "варианта", "вариантов");
+    }
+    return (
+      '<div class="source">' +
+        '<span class="source-dot ' + dotClass + '"></span>' +
+        '<div class="source-body">' +
+          '<a href="' + safeUrl(def.url) + '" target="_blank" rel="noopener">' + esc(def.name) + '</a>' +
+          '<span>' + esc(note) + '</span>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join("");
+}
+
+function renderAll() {
+  renderStatus();
+  renderDeals();
+  renderHotels();
+  renderSources();
+  renderHotelSources();
+}
+
+function syncThresholdInputs() {
+  for (const key of THRESHOLD_KEYS) {
+    const input = document.getElementById("th-" + key);
+    if (input) input.value = thresholds[key];
+  }
+}
+
+async function loadData() {
+  statusDot.className = "dot wait";
+  statusText.textContent = "Загружаю данные…";
+  const raw = await getText("state/travel.json");
+  let parsed = null;
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      parsed = null;
+    }
+  }
+  if (parsed && typeof parsed === "object") {
+    state = {
+      deals: Array.isArray(parsed.deals) ? parsed.deals : [],
+      sources: Array.isArray(parsed.sources) ? parsed.sources : [],
+      hotels: Array.isArray(parsed.hotels) ? parsed.hotels : [],
+      hotel_sources: Array.isArray(parsed.hotel_sources) ? parsed.hotel_sources : [],
+      last_run: parsed.last_run || null
+    };
+  } else {
+    state = { deals: [], sources: [], hotels: [], hotel_sources: [], last_run: null };
+  }
+  renderAll();
+}
+
+for (const key of THRESHOLD_KEYS) {
+  const input = document.getElementById("th-" + key);
+  if (!input) continue;
+  input.addEventListener("input", () => {
+    const value = Number(input.value);
+    thresholds[key] = Number.isFinite(value) && value >= 0 ? Math.round(value) : 0;
+    saveThresholds();
+    renderDeals();
+  });
+}
+
+document.getElementById("resetThresholds").addEventListener("click", () => {
+  thresholds = { ...DEFAULT_THRESHOLDS };
+  saveThresholds();
+  syncThresholdInputs();
+  renderDeals();
+});
+
+document.querySelectorAll(".seg").forEach((button) => {
+  button.addEventListener("click", () => {
+    document.querySelectorAll(".seg").forEach((item) => item.classList.remove("active"));
+    button.classList.add("active");
+    originFilter = button.dataset.origin || "ALL";
+    renderDeals();
+  });
+});
+
+document.querySelectorAll(".tab").forEach((button) => {
+  button.addEventListener("click", () => {
+    const tab = button.dataset.tab;
+    document.querySelectorAll(".tab").forEach((item) => {
+      const active = item === button;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".panel").forEach((panel) => {
+      panel.classList.toggle("hidden", panel.id !== "panel-" + tab);
+    });
+    const originFilterEl = document.getElementById("originFilter");
+    if (originFilterEl) originFilterEl.classList.toggle("hidden", tab !== "flights");
+  });
+});
+
+document.getElementById("checkNow").addEventListener("click", () => {
+  window.open(ACTIONS_URL, "_blank", "noopener");
+  statusDot.className = "dot wait";
+  statusText.textContent = "Открыт GitHub Actions — нажми Run workflow";
+  setTimeout(loadData, 4000);
+});
+
+syncThresholdInputs();
+renderSources();
+renderHotelSources();
+renderDeals();
+renderHotels();
+loadData();
+</script>
+</body>
+</html>

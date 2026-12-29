@@ -1,0 +1,70 @@
+name: Travel monitor
+
+on:
+  schedule:
+    # Два слота UTC закрывают летнее и зимнее время America/New_York;
+    # travel_monitor.py сам запускается только около 9:00 по Нью-Йорку
+    # и пропускает второй слот, если сегодня уже проверял.
+    - cron: "0 13 * * *"
+    - cron: "0 14 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "travel_monitor.py"
+      - "requirements.txt"
+      - ".github/workflows/travel.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: travel-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Код берём из main, а состояние и отчёты — из ветки data.
+      - name: Prepare work branch
+        run: |
+          git fetch origin
+          git checkout -B work origin/main
+          if git rev-parse --verify origin/data >/dev/null 2>&1; then
+            git checkout origin/data -- state reports 2>/dev/null || true
+          fi
+
+      - name: Run travel monitor
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_RUN: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && '1' || '0' }}
+        run: python3 travel_monitor.py
+
+      - name: Save data branch
+        run: |
+          git config user.name "deal-monitor"
+          git config user.email "deal-monitor@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "travel: $(date -u +%Y-%m-%dT%H:%MZ)"
+          fi
+          git push -f origin HEAD:data
