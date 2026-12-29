@@ -199,6 +199,20 @@
   .hotel-stats .value.good { color: #a9f5d4; }
   .hotel-usual { color: var(--muted); font-size: 12.5px; margin-top: 11px; background: rgba(101, 200, 255, .06); border: 1px solid rgba(101, 200, 255, .18); border-radius: 10px; padding: 8px 10px; }
 
+  .award-card::before { background: linear-gradient(90deg, transparent, rgba(101, 200, 255, .85), transparent); opacity: 1; }
+  .award-card.award-bonus { border-color: rgba(247, 185, 85, .55); }
+  .award-card.award-bonus::before { background: linear-gradient(90deg, transparent, rgba(247, 185, 85, .9), transparent); }
+  .badge.bonus { color: #fff3d6; border-color: rgba(247, 185, 85, .65); background: rgba(247, 185, 85, .18); }
+  .badge.balance-ok { color: #d8ffef; border-color: rgba(55, 217, 154, .5); background: rgba(55, 217, 154, .14); }
+  .badge.balance-low { color: #ffd5d5; border-color: rgba(255, 122, 122, .45); background: rgba(255, 122, 122, .12); }
+  .balance-note { color: var(--muted); font-size: 12.5px; margin-top: 10px; }
+  .base-note { color: var(--muted); font-size: 12.5px; background: rgba(101, 200, 255, .06); border: 1px solid rgba(101, 200, 255, .18); border-radius: 10px; padding: 9px 11px; margin-bottom: 14px; }
+  .base-note b { color: #dfe9fa; }
+  .bonus-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .bonus-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid rgba(247, 185, 85, .4); background: rgba(247, 185, 85, .1); color: #ffe3ad; border-radius: 999px; padding: 6px 10px; font-size: 12px; font-weight: 650; }
+  .award-bonus-line { color: #ffe0a6; font-size: 12.5px; background: rgba(247, 185, 85, .09); border: 1px solid rgba(247, 185, 85, .26); border-radius: 10px; padding: 8px 10px; margin-top: 11px; }
+  .award-basis { color: var(--muted); font-size: 12px; margin-top: 9px; }
+
   @media (max-width: 560px) {
     .wrap { padding: 16px 12px 44px; }
     .hero-top { align-items: flex-start; }
@@ -293,16 +307,27 @@
     </section>
 
     <section class="panel hidden" id="panel-chase" role="tabpanel">
-      <div class="card placeholder">
-        <div class="empty-icon" aria-hidden="true">
-          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/>
-            <path d="M6.5 15h4"/>
-          </svg>
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h2>Баланс поинтов Chase</h2>
+            <p>Введите баланс Ultimate Rewards — у вариантов появится пометка, хватает ли поинтов. Ничего не переводится автоматически.</p>
+          </div>
         </div>
-        <h2>За поинты Chase</h2>
-        <p>Вкладка готова. Award-варианты через партнёров Ultimate Rewards, базовая оценка 1.25 ¢ и поле баланса появятся здесь после подключения раздела.</p>
+        <label for="chasePoints">Мой баланс поинтов
+          <span class="money-input"><span>UR</span><input id="chasePoints" type="number" min="0" step="1000" inputmode="numeric" placeholder="например, 80000"></span>
+        </label>
+        <div class="balance-note" id="balanceNote">Баланс хранится только на этом устройстве.</div>
       </div>
+
+      <div class="base-note">База сравнения: <b>1.25¢</b> за поинт через портал Chase. В списке только варианты выгоднее портала; активные трансфер-бонусы поднимаются наверх.</div>
+      <div class="bonus-strip hidden" id="awardBonuses"></div>
+
+      <div class="list-head">
+        <h2>Выгоднее портала Chase</h2>
+        <span class="count" id="awardCount">—</span>
+      </div>
+      <div id="awards"></div>
     </section>
 
     <section class="panel hidden" id="panel-saved" role="tabpanel">
@@ -323,9 +348,11 @@
     <div class="sources" id="sources"></div>
     <h3 class="footer-subhead">Источники отелей</h3>
     <div class="sources" id="hotelSources"></div>
+    <h3 class="footer-subhead">Источники поинтов</h3>
+    <div class="sources" id="awardSources"></div>
     <p class="footnote">
       <b>Ежедневный скан:</b> 9:00 America/New_York. Цены проверяются вживую; если цена ушла, предложение не присылается.
-      Кнопка «Проверить сейчас» открывает ручной запуск проверки в GitHub Actions. Ничего не бронируется и не оплачивается автоматически.
+      Кнопка «Проверить сейчас» открывает ручной запуск проверки в GitHub Actions. Поинты: оценка по award-тарифам и активным бонусам, наличие и точную цену проверяйте у партнёра. Ничего не бронируется, не переводится и не оплачивается автоматически.
     </p>
   </footer>
 </div>
@@ -369,16 +396,31 @@ const HOTEL_SOURCE_DEFS = [
   { name: "Hotels.com", url: "https://www.hotels.com/" }
 ];
 
-let state = { deals: [], sources: [], hotels: [], hotel_sources: [], last_run: null };
+const AWARD_SOURCE_DEFS = [
+  { name: "Chase Ultimate Rewards", url: "https://www.chase.com/personal/credit-cards/education/basics/chase-ultimate-rewards-transfer-partners" },
+  { name: "Frequent Miler", url: "https://frequentmiler.com/current-point-transfer-bonuses/" }
+];
+
+const AWARD_PARTNERS_LINE = "United, Southwest, JetBlue, Aeroplan, Virgin Atlantic, British Airways, Flying Blue, Emirates, Singapore, Hyatt, Marriott и IHG";
+const BALANCE_KEY = "chasePointsBalanceV1";
+
+let state = { deals: [], sources: [], hotels: [], hotel_sources: [], awards: [], award_bonuses: [], award_sources: [], last_run: null };
 let thresholds = loadThresholds();
 let originFilter = "ALL";
+let pointsBalance = loadBalance();
 
 const dealsEl = document.getElementById("deals");
 const countEl = document.getElementById("dealCount");
 const hotelsEl = document.getElementById("hotels");
 const hotelCountEl = document.getElementById("hotelCount");
+const awardsEl = document.getElementById("awards");
+const awardCountEl = document.getElementById("awardCount");
+const awardBonusesEl = document.getElementById("awardBonuses");
+const chasePointsInput = document.getElementById("chasePoints");
+const balanceNote = document.getElementById("balanceNote");
 const sourcesEl = document.getElementById("sources");
 const hotelSourcesEl = document.getElementById("hotelSources");
+const awardSourcesEl = document.getElementById("awardSources");
 const statusDot = document.getElementById("statusDot");
 const statusText = document.getElementById("statusText");
 
@@ -412,6 +454,26 @@ function loadThresholds() {
 function saveThresholds() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(thresholds));
+  } catch (err) {
+    // ignore
+  }
+}
+
+function loadBalance() {
+  try {
+    const raw = localStorage.getItem(BALANCE_KEY);
+    const value = Number(raw);
+    if (raw !== null && Number.isFinite(value) && value >= 0) return Math.round(value);
+  } catch (err) {
+    // localStorage может быть недоступен
+  }
+  return null;
+}
+
+function saveBalance() {
+  try {
+    if (pointsBalance == null) localStorage.removeItem(BALANCE_KEY);
+    else localStorage.setItem(BALANCE_KEY, String(pointsBalance));
   } catch (err) {
     // ignore
   }
@@ -713,6 +775,175 @@ function renderHotels() {
   }).join("");
 }
 
+function awardEmptyState(title, text) {
+  return (
+    '<div class="empty">' +
+      '<div class="empty-icon" aria-hidden="true">' +
+        '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+          '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/><path d="M6.5 15h4"/>' +
+        '</svg>' +
+      '</div>' +
+      '<h3>' + esc(title) + '</h3>' +
+      '<p>' + esc(text) + '</p>' +
+    '</div>'
+  );
+}
+
+function formatPoints(value) {
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Number(value) || 0);
+}
+
+function renderAwards() {
+  const all = (Array.isArray(state.awards) ? state.awards : []).filter((item) => item && Number(item.cpp) > 1.25);
+  const visible = all.slice().sort((a, b) => {
+    const bonusDiff = (Number(b.bonus_pct) > 0 ? 1 : 0) - (Number(a.bonus_pct) > 0 ? 1 : 0);
+    if (bonusDiff !== 0) return bonusDiff;
+    const cppDiff = Number(b.cpp || 0) - Number(a.cpp || 0);
+    if (cppDiff !== 0) return cppDiff;
+    return Number(a.points || 0) - Number(b.points || 0);
+  });
+
+  const bonuses = Array.isArray(state.award_bonuses) ? state.award_bonuses : [];
+  if (bonuses.length) {
+    awardBonusesEl.classList.remove("hidden");
+    awardBonusesEl.innerHTML = bonuses.map((bonus) => {
+      const pct = Number(bonus.bonus_pct) || 0;
+      const until = bonus.end_date ? ' до ' + formatDate(bonus.end_date) : '';
+      return '<span class="bonus-chip">Chase → ' + esc(bonus.partner || bonus.program || "") + ' +' + esc(pct) + '%' + esc(until) + '</span>';
+    }).join("");
+  } else {
+    awardBonusesEl.classList.add("hidden");
+    awardBonusesEl.innerHTML = "";
+  }
+
+  const affordable = pointsBalance != null && pointsBalance > 0
+    ? visible.filter((item) => Number(item.points || 0) <= pointsBalance).length
+    : null;
+  if (pointsBalance != null && pointsBalance > 0) {
+    balanceNote.textContent = "Баланс: " + formatPoints(pointsBalance) + " поинтов · " +
+      (visible.length
+        ? "хватает на " + affordable + " из " + visible.length + " вариантов"
+        : "вариантов выгоднее портала сейчас нет");
+  } else {
+    balanceNote.textContent = "Баланс хранится только на этом устройстве. Введите его, чтобы видеть, на какие варианты хватает поинтов.";
+  }
+
+  awardCountEl.textContent = visible.length
+    ? visible.length + " " + plural(visible.length, "вариант", "варианта", "вариантов")
+    : "Нет выгодных";
+
+  if (!visible.length) {
+    if (!all.length) {
+      awardsEl.innerHTML = awardEmptyState(
+        "Пока нет данных по поинтам",
+        "Ежедневный скан сравнивает award-варианты " + AWARD_PARTNERS_LINE + " с базой 1.25¢ за поинт через портал Chase. Показываются только варианты выгоднее портала; активные трансфер-бонусы поднимаются наверх."
+      );
+    } else {
+      awardsEl.innerHTML = awardEmptyState(
+        "Сейчас нет вариантов выгоднее портала",
+        "Ни один award-вариант " + AWARD_PARTNERS_LINE + " не даёт больше 1.25¢ за поинт с учётом активных трансфер-бонусов."
+      );
+    }
+    return;
+  }
+
+  awardsEl.innerHTML = visible.map((item) => {
+    const isHotel = item.kind === "hotel";
+    const cpp = Number(item.cpp) || 0;
+    const baseCpp = Number(item.base_cpp) || cpp;
+    const diff = cpp - 1.25;
+    const points = Number(item.points) || 0;
+    const cash = Number(item.cash_usd) || 0;
+    const portal = Number(item.portal_points) || Math.round(cash * 80);
+    const bonusPct = Number(item.bonus_pct) || 0;
+    const nights = Number(item.nights) || 0;
+    const nightsTxt = plural(nights, "ночь", "ночи", "ночей");
+    const afford = pointsBalance != null && pointsBalance > 0 ? points <= pointsBalance : null;
+    const badges = [
+      '<span class="badge region">' + esc(item.program_name || item.program || "Партнёр") + '</span>',
+      '<span class="badge origin">' + esc(isHotel ? "Отель" : "Авиа · " + (item.cabin_label || "Эконом")) + '</span>'
+    ];
+    if (bonusPct > 0) badges.push('<span class="badge bonus">Трансфер-бонус +' + esc(bonusPct) + '%</span>');
+    if (afford === true) badges.push('<span class="badge balance-ok">Хватает баланса</span>');
+    if (afford === false) badges.push('<span class="badge balance-low">Не хватает ' + esc(formatPoints(points - pointsBalance)) + '</span>');
+
+    let title;
+    let stats;
+    if (isHotel) {
+      const where = item.country && item.country !== item.city ? item.city + ", " + item.country : item.city;
+      title = '<h3 class="hotel-name">' + esc(item.hotel || "Отель") + '</h3>' +
+        '<div class="hotel-location">' + esc(where || "") + '</div>';
+      stats =
+        '<div><span class="label">Даты</span><span class="value">' + esc(formatDate(item.checkin)) + ' – ' + esc(formatDate(item.checkout)) + ' · ' + esc(nights) + ' ' + esc(nightsTxt) + '</span></div>' +
+        '<div><span class="label">Нужно поинтов</span><span class="value">' + esc(formatPoints(points)) + ' · ' + esc(formatPoints(item.points_per_night)) + '/ночь</span></div>' +
+        '<div><span class="label">Кэш-цена</span><span class="value">' + esc(formatMoney(cash)) + ' за ' + esc(nights) + ' ' + esc(nightsTxt) + '</span></div>' +
+        '<div><span class="label">Через портал Chase</span><span class="value">' + esc(formatPoints(portal)) + ' поинтов</span></div>';
+    } else {
+      title = '<div class="route">' + esc(item.origin || "") + '<span class="arrow">→</span>' + esc(item.destination || "") + '</div>' +
+        '<div class="dest">' + esc(item.destination_city || item.destination || "") +
+          (item.destination_country && item.destination_country !== item.destination_city ? ", " + esc(item.destination_country) : "") +
+        '</div>';
+      stats =
+        '<div><span class="label">Даты</span><span class="value">' + esc(formatDate(item.depart_date)) + ' – ' + esc(formatDate(item.return_date)) + ' · ' + esc(nights) + ' ' + esc(nightsTxt) + '</span></div>' +
+        '<div><span class="label">Нужно поинтов</span><span class="value">' + esc(formatPoints(points)) + ' · за человека туда-обратно</span></div>' +
+        '<div><span class="label">Кэш-цена</span><span class="value">' + esc(formatMoney(cash)) + ' · ' + esc(item.airline || "рейс") + '</span></div>' +
+        '<div><span class="label">Через портал Chase</span><span class="value">' + esc(formatPoints(portal)) + ' поинтов</span></div>';
+    }
+
+    const bonusLine = bonusPct > 0
+      ? '<div class="award-bonus-line">Трансфер-бонус +' + esc(bonusPct) + '%' +
+          (item.bonus_end ? ' до ' + esc(formatDate(item.bonus_end)) : '') +
+          ': без бонуса ' + esc(baseCpp.toFixed(2)) + '¢ за поинт, с бонусом ' + esc(cpp.toFixed(2)) + '¢.</div>'
+      : "";
+    const cashUrl = item.cash_url || "";
+    const programUrl = item.url || "";
+    return (
+      '<article class="deal award-card' + (bonusPct > 0 ? ' award-bonus' : '') + '">' +
+        '<div class="deal-top">' +
+          '<div class="badges">' + badges.join("") + '</div>' +
+          '<div class="price-wrap">' +
+            '<div class="price">' + esc(cpp.toFixed(2)) + '¢</div>' +
+            '<div class="price-note">за поинт · выгоднее на ' + esc(diff.toFixed(2)) + '¢</div>' +
+          '</div>' +
+        '</div>' +
+        title +
+        '<div class="meta-grid">' + stats + '</div>' +
+        bonusLine +
+        '<div class="award-basis">' + esc(item.basis || "ориентир по award-тарифу") + ' · наличие и точную цену проверяйте у партнёра.</div>' +
+        '<div class="deal-foot">' +
+          '<div class="checkline"><span class="check-dot"></span>Оценка обновлена: ' + esc(formatLocal(item.checked_at)) + ' (NY)</div>' +
+          '<div class="actions">' +
+            (programUrl ? '<a class="btn-link" href="' + safeUrl(programUrl) + '" target="_blank" rel="noopener">Проверить у партнёра ↗</a>' : "") +
+            (cashUrl ? '<a class="ghost-link" href="' + safeUrl(cashUrl) + '" target="_blank" rel="noopener">Кэш-цена ↗</a>' : "") +
+          '</div>' +
+        '</div>' +
+      '</article>'
+    );
+  }).join("");
+}
+
+function renderAwardSources() {
+  const byName = {};
+  (Array.isArray(state.award_sources) ? state.award_sources : []).forEach((item) => {
+    if (item && item.name) byName[item.name] = item;
+  });
+  awardSourcesEl.innerHTML = AWARD_SOURCE_DEFS.map((def) => {
+    const item = byName[def.name];
+    const status = item && item.status ? item.status : "not_run";
+    const dotClass = status === "ok" ? "ok" : status === "error" ? "err" : status === "empty" ? "empty" : "";
+    const note = item && item.note ? item.note : "нет данных";
+    return (
+      '<div class="source">' +
+        '<span class="source-dot ' + dotClass + '"></span>' +
+        '<div class="source-body">' +
+          '<a href="' + safeUrl(def.url) + '" target="_blank" rel="noopener">' + esc(def.name) + '</a>' +
+          '<span>' + esc(note) + '</span>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join("");
+}
+
 function renderSources() {
   const byName = {};
   (Array.isArray(state.sources) ? state.sources : []).forEach((item) => {
@@ -765,8 +996,10 @@ function renderAll() {
   renderStatus();
   renderDeals();
   renderHotels();
+  renderAwards();
   renderSources();
   renderHotelSources();
+  renderAwardSources();
 }
 
 function syncThresholdInputs() {
@@ -794,10 +1027,13 @@ async function loadData() {
       sources: Array.isArray(parsed.sources) ? parsed.sources : [],
       hotels: Array.isArray(parsed.hotels) ? parsed.hotels : [],
       hotel_sources: Array.isArray(parsed.hotel_sources) ? parsed.hotel_sources : [],
+      awards: Array.isArray(parsed.awards) ? parsed.awards : [],
+      award_bonuses: Array.isArray(parsed.award_bonuses) ? parsed.award_bonuses : [],
+      award_sources: Array.isArray(parsed.award_sources) ? parsed.award_sources : [],
       last_run: parsed.last_run || null
     };
   } else {
-    state = { deals: [], sources: [], hotels: [], hotel_sources: [], last_run: null };
+    state = { deals: [], sources: [], hotels: [], hotel_sources: [], awards: [], award_bonuses: [], award_sources: [], last_run: null };
   }
   renderAll();
 }
@@ -819,6 +1055,17 @@ document.getElementById("resetThresholds").addEventListener("click", () => {
   syncThresholdInputs();
   renderDeals();
 });
+
+if (chasePointsInput) {
+  if (pointsBalance != null) chasePointsInput.value = pointsBalance;
+  chasePointsInput.addEventListener("input", () => {
+    const raw = chasePointsInput.value.trim();
+    const value = Number(raw);
+    pointsBalance = raw !== "" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+    saveBalance();
+    renderAwards();
+  });
+}
 
 document.querySelectorAll(".seg").forEach((button) => {
   button.addEventListener("click", () => {
@@ -855,8 +1102,10 @@ document.getElementById("checkNow").addEventListener("click", () => {
 syncThresholdInputs();
 renderSources();
 renderHotelSources();
+renderAwardSources();
 renderDeals();
 renderHotels();
+renderAwards();
 loadData();
 </script>
 </body>

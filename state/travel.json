@@ -1,4 +1,20 @@
 {
+ "award_bonuses": [],
+ "award_sources": [
+  {
+   "found": 0,
+   "name": "Chase Ultimate Rewards",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  },
+  {
+   "found": 0,
+   "name": "Frequent Miler",
+   "note": "ожидает первого запуска",
+   "status": "not_run"
+  }
+ ],
+ "awards": [],
  "deals": [],
  "hotel_history": {},
  "hotel_seen": {},

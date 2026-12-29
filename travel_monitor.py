@@ -67,6 +67,10 @@ HOTEL_GUESTS = 2
 HOTEL_TIME_BUDGET = 480
 MAX_HOTEL_DETAILS_PER_CITY = 4
 
+CHASE_PORTAL_CPP = 1.25
+MAX_AWARD_OPTIONS = 60
+AWARD_CASH_BUDGET = 180
+
 HOTEL_SOURCE_NAMES = ["Google Hotels", "Booking.com", "Expedia", "Hotels.com"]
 
 HOTEL_REGION_LABELS = {
@@ -862,11 +866,11 @@ def fast_flights_available():
         return False
 
 
-def google_live_search(origin, destination, dep_date, ret_date, max_price):
+def google_live_search(origin, destination, dep_date, ret_date, max_price, seat="economy"):
     """Возвращает самый дешёвый живой вариант туда-обратно или None."""
     dep_s = dep_date.isoformat() if isinstance(dep_date, date) else str(dep_date)
     ret_s = ret_date.isoformat() if isinstance(ret_date, date) else str(ret_date)
-    key = (origin, destination, dep_s, ret_s, int(max_price))
+    key = (origin, destination, dep_s, ret_s, int(max_price), seat)
     if key in GOOGLE_CACHE:
         return GOOGLE_CACHE[key]
 
@@ -877,7 +881,7 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price):
             FlightQuery(date=dep_s, from_airport=origin, to_airport=destination),
             FlightQuery(date=ret_s, from_airport=destination, to_airport=origin),
         ],
-        seat="economy",
+        seat=seat,
         trip="round-trip",
         passengers=Passengers(adults=1),
         language="en-US",
@@ -2157,6 +2161,528 @@ def scan_hotels(now, local_now, state):
 
 
 # --------------------------------------------------------------------------
+# Chase Ultimate Rewards: award-варианты
+# --------------------------------------------------------------------------
+
+AWARD_AIRLINES = {
+    "United": {
+        "title": "United MileagePlus",
+        "url": "https://www.united.com/en/us/award-travel",
+        "rates": {
+            "economy": {"us": 25000, "caribbean_latam": 40000, "europe": 60000},
+            "business": {"us": 50000, "caribbean_latam": 70000, "europe": 120000},
+        },
+        "basis": "United saver: ориентир по award-таблице",
+    },
+    "Southwest": {
+        "title": "Southwest Rapid Rewards",
+        "url": "https://www.southwest.com/air/award-search/",
+        "dynamic_cpp": 1.4,
+        "rates": {},
+        "basis": "Динамический тариф Southwest: ориентир 1.4¢ за поинт",
+    },
+    "JetBlue": {
+        "title": "JetBlue TrueBlue",
+        "url": "https://www.jetblue.com/trueblue",
+        "dynamic_cpp": 1.3,
+        "rates": {},
+        "basis": "Динамический тариф TrueBlue: ориентир 1.3¢ за поинт",
+    },
+    "Aeroplan": {
+        "title": "Air Canada Aeroplan",
+        "url": "https://www.aircanada.com/aeroplan/redeem/",
+        "rates": {
+            "economy": {"us": 25000, "caribbean_latam": 45000, "europe": 70000},
+            "business": {"us": 50000, "caribbean_latam": 70000, "europe": 120000},
+        },
+        "basis": "Aeroplan saver: ориентир 35k в одну сторону США–Европа",
+    },
+    "Virgin Atlantic": {
+        "title": "Virgin Atlantic Flying Club",
+        "url": "https://www.virginatlantic.com/flying-club",
+        "rates": {
+            "economy": {"us": 30000, "caribbean_latam": 40000, "europe": 50000},
+            "business": {"us": 60000, "caribbean_latam": 70000, "europe": 120000},
+        },
+        "basis": "Virgin Atlantic saver: ориентир по award-таблице",
+    },
+    "British Airways": {
+        "title": "British Airways Executive Club",
+        "url": "https://www.britishairways.com/en-us/executive-club/collecting-avios/reward-flights",
+        "rates": {
+            "economy": {"us": 25000, "caribbean_latam": 22000, "europe": 50000},
+            "business": {"us": 50000, "caribbean_latam": 50000, "europe": 110000},
+        },
+        "basis": "Avios: ориентир по дистанционной таблице (off-peak)",
+    },
+    "Flying Blue": {
+        "title": "Air France-KLM Flying Blue",
+        "url": "https://www.flyingblue.com/en/redeem-miles",
+        "rates": {
+            "economy": {"us": 30000, "caribbean_latam": 40000, "europe": 50000},
+            "business": {"us": 60000, "caribbean_latam": 70000, "europe": 110000},
+        },
+        "basis": "Flying Blue: ориентир по saver/promo-тарифу",
+    },
+    "Emirates": {
+        "title": "Emirates Skywards",
+        "url": "https://www.emirates.com/us/english/skywards/",
+        "rates": {
+            "economy": {"us": 40000, "caribbean_latam": 55000, "europe": 85000},
+            "business": {"us": 80000, "caribbean_latam": 110000, "europe": 180000},
+        },
+        "basis": "Skywards saver: ориентир по award-таблице",
+    },
+    "Singapore": {
+        "title": "Singapore Airlines KrisFlyer",
+        "url": "https://www.singaporeair.com/en_UK/us/krisflyer/",
+        "rates": {
+            "economy": {"us": 40000, "caribbean_latam": 55000, "europe": 76000},
+            "business": {"us": 80000, "caribbean_latam": 110000, "europe": 140000},
+        },
+        "basis": "KrisFlyer saver: ориентир по партнёрской таблице",
+    },
+}
+
+AWARD_HOTELS = {
+    "Hyatt": {
+        "title": "World of Hyatt",
+        "url": "https://www.hyatt.com/world-of-hyatt",
+        "basis": "World of Hyatt: стандарт категории (ориентир)",
+        "brands": [
+            (("park hyatt", "alila", "miraval", "impressions"), 30000),
+            (("grand hyatt", "andaz", "thompson", "hyatt centric", "destination by hyatt", "unbound", "joie de vivre"), 21000),
+            (("hyatt regency", "hyatt zilara", "hyatt ziva", "hyatt vivid"), 15000),
+            (("hyatt place", "hyatt house", "caption by hyatt", "hyatt studios"), 8000),
+            (("hyatt",), 12000),
+        ],
+    },
+    "Marriott": {
+        "title": "Marriott Bonvoy",
+        "url": "https://www.marriott.com/loyalty/redeem.mi",
+        "basis": "Marriott Bonvoy: динамический тариф, ориентир по классу отеля",
+        "brands": [
+            (("ritz carlton", "st regis", "jw marriott", "luxury collection", "edition", "w"), 60000),
+            (("marriott", "sheraton", "westin", "renaissance", "autograph", "tribute", "le meridien", "gaylord", "delta hotels", "design hotels"), 40000),
+            (("courtyard", "residence inn", "fairfield", "four points", "aloft", "moxy", "element", "springhill", "towneplace", "protea"), 30000),
+        ],
+    },
+    "IHG": {
+        "title": "IHG One Rewards",
+        "url": "https://www.ihg.com/onerewards/",
+        "basis": "IHG One Rewards: динамический тариф, ориентир по классу отеля",
+        "brands": [
+            (("intercontinental", "kimpton", "regent", "six senses", "vignette"), 60000),
+            (("holiday inn express", "staybridge", "candlewood", "avid"), 25000),
+            (("holiday inn", "crowne plaza", "hotel indigo", "even hotel", "voco"), 35000),
+        ],
+    },
+}
+
+BONUS_PARTNERS = [
+    ("british airways", "British Airways"),
+    ("virgin atlantic", "Virgin Atlantic"),
+    ("aeroplan", "Aeroplan"),
+    ("air canada", "Aeroplan"),
+    ("flying blue", "Flying Blue"),
+    ("air france", "Flying Blue"),
+    ("united", "United"),
+    ("southwest", "Southwest"),
+    ("jetblue", "JetBlue"),
+    ("emirates", "Emirates"),
+    ("singapore", "Singapore"),
+    ("hyatt", "Hyatt"),
+    ("marriott", "Marriott"),
+    ("ihg", "IHG"),
+]
+
+AWARD_CASH_ROUTES = [
+    ("MCO", "LHR", "London", "United Kingdom", "europe"),
+    ("MIA", "LHR", "London", "United Kingdom", "europe"),
+    ("MCO", "CDG", "Paris", "France", "europe"),
+    ("MIA", "MAD", "Madrid", "Spain", "europe"),
+    ("MCO", "CUN", "Cancún", "Mexico", "caribbean_latam"),
+    ("MCO", "SJU", "San Juan", "Puerto Rico", "caribbean_latam"),
+]
+
+AWARD_BONUS_URL = "https://frequentmiler.com/current-point-transfer-bonuses/"
+
+
+def portal_points(cash):
+    return int(round(float(cash or 0) * 100.0 / CHASE_PORTAL_CPP))
+
+
+def award_airline_points(program, region, cabin, cash):
+    rates = program.get("rates") or {}
+    if rates:
+        points = (rates.get(cabin) or {}).get(region)
+        return int(points) if points else None
+    dynamic = program.get("dynamic_cpp")
+    if dynamic and cabin == "economy":
+        return max(1000, int(round(float(cash) / (float(dynamic) / 100.0))))
+    return None
+
+
+def award_hotel_points(program, name):
+    text = re.sub(r"[^a-z0-9]+", " ", normalize_ascii(name or "").lower()).strip()
+    text = " " + text + " "
+    for patterns, points in program.get("brands") or []:
+        for pattern in patterns:
+            if pattern == "w":
+                if re.search(r"(^| )w( |$)", text):
+                    return points
+            elif pattern in text:
+                return points
+    return None
+
+
+def bonus_program_for_partner(partner):
+    text = (partner or "").lower()
+    if "iberia" in text or "aer lingus" in text or "qatar" in text:
+        return None
+    for needle, program in BONUS_PARTNERS:
+        if needle in text:
+            return program
+    return None
+
+
+def parse_bonus_date(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = re.search(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", text)
+    if match:
+        month, day, year = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if year < 100:
+            year += 2000
+        try:
+            return date(year, month, day).isoformat()
+        except Exception:
+            pass
+    match = re.search(r"\b(\d{5})\b", text)
+    if match:
+        try:
+            return (date(1899, 12, 30) + timedelta(days=int(match.group(1)))).isoformat()
+        except Exception:
+            pass
+    try:
+        return date.fromisoformat(text[:10]).isoformat()
+    except Exception:
+        return ""
+
+
+def fetch_chase_transfer_bonuses(today):
+    try:
+        page = http_get(AWARD_BONUS_URL, timeout=30, retries=1)
+    except Exception as exc:
+        print(f"[warn] бонусы Chase: {exc}", flush=True)
+        page = ""
+    if not page:
+        return [], {"name": "Frequent Miler", "status": "error", "found": 0, "note": "страница бонусов недоступна"}
+    start = re.search(r"Current and Upcoming Transfer Bonuses", page, re.I)
+    section = page[start.end():] if start else page
+    end = re.search(r"Expired Transfer Bonuses", section, re.I)
+    if end:
+        section = section[:end.start()]
+    tables = re.findall(r"<table[\s\S]*?</table>", section, re.I)
+    rows = re.findall(r"<tr[\s\S]*?</tr>", tables[0], re.I) if tables else []
+    if not rows:
+        rows = re.findall(r"<tr[\s\S]*?</tr>", section, re.I)
+    if not rows:
+        return [], {"name": "Frequent Miler", "status": "error", "found": 0, "note": "не удалось разобрать страницу бонусов"}
+    bonuses = {}
+    for row in rows:
+        cells = re.findall(r"<t[dh][^>]*>([\s\S]*?)</t[dh]>", row, re.I)
+        if len(cells) < 5:
+            continue
+        clean = []
+        for cell in cells[:5]:
+            text = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", cell))).strip()
+            clean.append(text)
+        if clean[0].lower() != "chase ultimate rewards":
+            continue
+        program = bonus_program_for_partner(clean[1])
+        if not program:
+            continue
+        match = re.search(r"(\d{1,3})\s*%", clean[2])
+        if not match:
+            continue
+        pct = int(match.group(1))
+        if pct <= 0 or pct > 150:
+            continue
+        start_date = parse_bonus_date(clean[3])
+        end_date = parse_bonus_date(clean[4])
+        today_iso = today.isoformat()
+        if end_date and end_date < today_iso:
+            continue
+        if start_date and start_date > today_iso:
+            continue
+        old = bonuses.get(program)
+        if old is None or pct > old["bonus_pct"]:
+            bonuses[program] = {
+                "program": program,
+                "partner": clean[1],
+                "bonus_pct": pct,
+                "start_date": start_date,
+                "end_date": end_date,
+                "url": AWARD_BONUS_URL,
+            }
+    result = sorted(bonuses.values(), key=lambda item: (-item["bonus_pct"], item["program"]))
+    if result:
+        return result, {
+            "name": "Frequent Miler",
+            "status": "ok",
+            "found": len(result),
+            "note": f"{len(result)} активных бонусов Chase",
+        }
+    return [], {"name": "Frequent Miler", "status": "empty", "found": 0, "note": "активных бонусов Chase нет"}
+
+
+def fetch_award_cash_routes(local_now):
+    if not fast_flights_available():
+        return []
+    today = local_now.date()
+    first = month_start_after(today, 1)
+    dep_date = first + timedelta(days=10)
+    ret_date = first + timedelta(days=17)
+    rows = []
+    failures = 0
+    stop = False
+    deadline = time.time() + AWARD_CASH_BUDGET
+    for origin, dest, city, country, region in AWARD_CASH_ROUTES:
+        if stop or time.time() > deadline:
+            break
+        economy_cap = 2500 if region == "europe" else 2000
+        for cabin in ("economy", "business"):
+            if stop or time.time() > deadline:
+                break
+            cap = 9000 if cabin == "business" else economy_cap
+            try:
+                live = google_live_search(origin, dest, dep_date, ret_date, cap, seat=cabin)
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                print(f"[warn] award cash {origin}-{dest} {cabin}: {exc}", flush=True)
+                if failures >= 3:
+                    stop = True
+                continue
+            if not live:
+                continue
+            rows.append(
+                {
+                    "origin": origin,
+                    "destination": dest,
+                    "destination_city": city,
+                    "destination_country": country,
+                    "region": region,
+                    "cabin": cabin,
+                    "cash_usd": float(live["price"]),
+                    "depart_date": dep_date.isoformat(),
+                    "return_date": ret_date.isoformat(),
+                    "nights": (ret_date - dep_date).days,
+                    "airline": ", ".join(live.get("airlines") or []) or "Авиакомпания не указана",
+                    "booking_url": live.get("booking_url") or "",
+                }
+            )
+    return rows
+
+
+def make_flight_award(
+    program_key,
+    cash,
+    origin,
+    destination,
+    city,
+    country,
+    region,
+    dep_date,
+    ret_date,
+    cabin,
+    nights,
+    airline,
+    cash_url,
+    bonus,
+    checked_at,
+):
+    program = AWARD_AIRLINES.get(program_key)
+    if not program:
+        return None
+    cash = float(cash or 0)
+    if cash <= 0:
+        return None
+    points = award_airline_points(program, region, cabin, cash)
+    if not points:
+        return None
+    base_cpp = cash / points * 100.0
+    bonus_pct = int((bonus or {}).get("bonus_pct") or 0)
+    cpp = base_cpp * (1.0 + bonus_pct / 100.0)
+    if round(cpp, 2) <= CHASE_PORTAL_CPP:
+        return None
+    return {
+        "key": f"flight|{program_key}|{cabin}|{origin}|{destination}|{dep_date}|{ret_date}",
+        "kind": "flight",
+        "program": program_key,
+        "program_name": program["title"],
+        "cabin": cabin,
+        "cabin_label": "Бизнес" if cabin == "business" else "Эконом",
+        "airline": airline or "",
+        "origin": origin,
+        "origin_city": ORIGIN_CITIES.get(origin, ""),
+        "destination": destination,
+        "destination_city": city or destination,
+        "destination_country": country or "",
+        "region": region,
+        "depart_date": dep_date,
+        "return_date": ret_date,
+        "nights": nights,
+        "cash_usd": round(cash, 2),
+        "points": int(points),
+        "portal_points": portal_points(cash),
+        "cpp": round(cpp, 2),
+        "base_cpp": round(base_cpp, 2),
+        "bonus_pct": bonus_pct,
+        "bonus_end": (bonus or {}).get("end_date") or "",
+        "basis": program["basis"],
+        "url": program["url"],
+        "cash_url": cash_url or "",
+        "checked_at": checked_at,
+    }
+
+
+def make_hotel_award(program_key, hotel, bonus, now):
+    program = AWARD_HOTELS.get(program_key)
+    if not program:
+        return None
+    points_per_night = award_hotel_points(program, hotel.get("hotel") or "")
+    if not points_per_night:
+        return None
+    cash_per_night = float(hotel.get("price_per_night") or 0)
+    nights = int(hotel.get("nights") or 0)
+    if cash_per_night <= 0 or nights <= 0:
+        return None
+    cash_total = float(hotel.get("price_total") or cash_per_night * nights)
+    points_total = points_per_night * nights
+    base_cpp = cash_per_night / points_per_night * 100.0
+    bonus_pct = int((bonus or {}).get("bonus_pct") or 0)
+    cpp = base_cpp * (1.0 + bonus_pct / 100.0)
+    if round(cpp, 2) <= CHASE_PORTAL_CPP:
+        return None
+    return {
+        "key": f"hotel|{program_key}|{hotel.get('key') or hotel.get('hotel')}|{hotel.get('checkin')}|{hotel.get('checkout')}",
+        "kind": "hotel",
+        "program": program_key,
+        "program_name": program["title"],
+        "hotel": hotel.get("hotel") or "Отель",
+        "city": hotel.get("city") or "",
+        "country": hotel.get("country") or "",
+        "region": hotel.get("region") or "",
+        "checkin": hotel.get("checkin") or "",
+        "checkout": hotel.get("checkout") or "",
+        "nights": nights,
+        "guests": hotel.get("guests") or HOTEL_GUESTS,
+        "cash_usd": round(cash_total, 2),
+        "cash_per_night": round(cash_per_night, 2),
+        "points": int(points_total),
+        "points_per_night": int(points_per_night),
+        "portal_points": portal_points(cash_total),
+        "cpp": round(cpp, 2),
+        "base_cpp": round(base_cpp, 2),
+        "bonus_pct": bonus_pct,
+        "bonus_end": (bonus or {}).get("end_date") or "",
+        "basis": program["basis"],
+        "url": program["url"],
+        "cash_url": hotel.get("url") or "",
+        "checked_at": now.isoformat(),
+    }
+
+
+def scan_awards(now, local_now, deals, hotels):
+    bonuses, bonus_status = fetch_chase_transfer_bonuses(local_now.date())
+    bonus_map = {item["program"]: item for item in bonuses}
+    options = []
+
+    for row in fetch_award_cash_routes(local_now):
+        for program_key in AWARD_AIRLINES:
+            option = make_flight_award(
+                program_key,
+                row["cash_usd"],
+                row["origin"],
+                row["destination"],
+                row["destination_city"],
+                row["destination_country"],
+                row["region"],
+                row["depart_date"],
+                row["return_date"],
+                row["cabin"],
+                row["nights"],
+                row.get("airline") or "",
+                row.get("booking_url") or "",
+                bonus_map.get(program_key),
+                now.isoformat(),
+            )
+            if option:
+                options.append(option)
+
+    for deal in deals or []:
+        region = deal.get("region")
+        if region not in ALLOWED_REGIONS:
+            continue
+        for program_key in AWARD_AIRLINES:
+            option = make_flight_award(
+                program_key,
+                deal.get("price_usd") or 0,
+                deal.get("origin") or "",
+                deal.get("destination") or "",
+                deal.get("destination_city") or "",
+                deal.get("destination_country") or "",
+                region,
+                deal.get("depart_date") or "",
+                deal.get("return_date") or "",
+                "economy",
+                int(deal.get("nights") or 0),
+                deal.get("airline") or "",
+                deal.get("booking_url") or deal.get("url") or "",
+                bonus_map.get(program_key),
+                now.isoformat(),
+            )
+            if option:
+                options.append(option)
+
+    for hotel in hotels or []:
+        name = hotel.get("hotel") or ""
+        for program_key, program in AWARD_HOTELS.items():
+            if not award_hotel_points(program, name):
+                continue
+            option = make_hotel_award(program_key, hotel, bonus_map.get(program_key), now)
+            if option:
+                options.append(option)
+            break
+
+    merged = {}
+    for option in options:
+        merged.setdefault(option["key"], option)
+    result = sorted(
+        merged.values(),
+        key=lambda item: (
+            0 if item.get("bonus_pct") else 1,
+            -float(item.get("cpp") or 0),
+            int(item.get("points") or 0),
+        ),
+    )[:MAX_AWARD_OPTIONS]
+
+    sources = [
+        {
+            "name": "Chase Ultimate Rewards",
+            "status": "ok",
+            "found": len(result),
+            "note": f"{len(result)} выгоднее 1.25¢" if result else "ничего не выгоднее 1.25¢",
+        },
+        bonus_status,
+    ]
+    return result, bonuses, sources
+
+
+# --------------------------------------------------------------------------
 # Отчёт и доставка
 # --------------------------------------------------------------------------
 
@@ -2397,6 +2923,9 @@ def load_state():
         "sources": [],
         "hotels": [],
         "hotel_sources": [],
+        "awards": [],
+        "award_bonuses": [],
+        "award_sources": [],
         "hotel_seen": {},
         "hotel_history": {},
         "hotel_ts_cache": {},
@@ -2491,6 +3020,22 @@ def main():
             }
     hotel_sources = [hotel_status_map[name] for name in HOTEL_SOURCE_NAMES]
 
+    try:
+        awards, award_bonuses, award_sources = scan_awards(now, local_now, deals, hotels)
+        print(
+            f"[info] award-вариантов выгоднее {CHASE_PORTAL_CPP}¢: {len(awards)}, "
+            f"активных бонусов Chase: {len(award_bonuses)}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"[warn] скан award-вариантов упал: {exc}", flush=True)
+        awards = []
+        award_bonuses = []
+        award_sources = [
+            {"name": "Chase Ultimate Rewards", "status": "error", "found": 0, "note": "ошибка скана"},
+            {"name": "Frequent Miler", "status": "error", "found": 0, "note": "ошибка скана"},
+        ]
+
     # Отчёт: только то, что проходит порог (mistake — вне порогов) и ещё не отправлялось
     # либо подешевело больше чем на 5%.
     seen = state.setdefault("seen", {})
@@ -2533,6 +3078,9 @@ def main():
     state["sources"] = [source_status[name] for name in SOURCE_NAMES]
     state["hotels"] = hotels
     state["hotel_sources"] = hotel_sources
+    state["awards"] = awards
+    state["award_bonuses"] = award_bonuses
+    state["award_sources"] = award_sources
     state["thresholds"] = dict(DEFAULT_THRESHOLDS)
     state["report_updated_at"] = now.isoformat()
     state["manual_run"] = os.environ.get("FORCE_RUN") == "1"
