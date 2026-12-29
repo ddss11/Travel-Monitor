@@ -1509,6 +1509,12 @@ def extract_google_hotel_ts(html_text):
             f"&ts= {'&ts=' in html_text}, ts%3D={'ts%3D' in html_text})",
             flush=True,
         )
+        idx = html_text.find("qs=")
+        if idx >= 0:
+            print(f"[warn] Google Hotels: qs snippet: {html_text[max(0, idx - 160):idx + 280]!r}", flush=True)
+        idx = html_text.find('aria-label="Prices starting from')
+        if idx >= 0:
+            print(f"[warn] Google Hotels: price snippet: {html_text[max(0, idx - 80):idx + 420]!r}", flush=True)
     return None
 
 
