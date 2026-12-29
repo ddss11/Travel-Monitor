@@ -45,6 +45,17 @@ Google Hotels, Booking.com, Expedia, Hotels.com. Недоступные исто
 Actions → «Travel monitor» → Run workflow. Кнопка «Проверить сейчас» в спейсе открывает
 эту же страницу запуска.
 
+## Важно для нового репозитория
+
+- Спейс читает `state/travel.json` из ветки `data` через `raw.githubusercontent.com`.
+  Чтобы данные были видны в веб-спейсе, репозиторий должен быть **публичным**
+  (Settings → General → Visibility → Public). Если оставить приватным, сам мониторинг
+  и GitHub Actions работать будут, но веб-страница не сможет прочитать ветку `data`.
+- Секреты Telegram не переносятся между репозиториями. Добавь в
+  Settings → Secrets and variables → Actions этого репозитория `TELEGRAM_BOT_TOKEN`
+  (и при необходимости `TELEGRAM_CHAT_ID`), иначе отчёт уйдёт fallback-issue в GitHub.
+
+
 ## Зависимости
 
 `fast-flights` (живая проверка перелётов и Chrome-подобные запросы к страницам отелей

@@ -77,6 +77,9 @@ HOTEL_REGION_LABELS = {
 }
 
 HOTEL_DESTINATIONS = [
+    {"city": "New York", "country": "USA", "region": "us", "search": "New York"},
+    {"city": "Miami", "country": "USA", "region": "us", "search": "Miami"},
+    {"city": "Las Vegas", "country": "USA", "region": "us", "search": "Las Vegas"},
     {"city": "Cancún", "country": "Mexico", "region": "mexico", "search": "Cancun"},
     {"city": "Riviera Maya", "country": "Mexico", "region": "mexico", "search": "Playa del Carmen"},
     {"city": "Los Cabos", "country": "Mexico", "region": "mexico", "search": "Los Cabos"},
@@ -90,9 +93,6 @@ HOTEL_DESTINATIONS = [
     {"city": "Rome", "country": "Italy", "region": "europe", "search": "Rome"},
     {"city": "Lisbon", "country": "Portugal", "region": "europe", "search": "Lisbon"},
     {"city": "Amsterdam", "country": "Netherlands", "region": "europe", "search": "Amsterdam"},
-    {"city": "New York", "country": "USA", "region": "us", "search": "New York"},
-    {"city": "Las Vegas", "country": "USA", "region": "us", "search": "Las Vegas"},
-    {"city": "Miami", "country": "USA", "region": "us", "search": "Miami"},
 ]
 
 REGION_LABELS = {
@@ -1389,6 +1389,7 @@ def browser_get(url, params=None, timeout=30):
                 impersonate_os="macos",
                 referer=True,
                 cookie_store=True,
+                timeout=30,
             )
         if params:
             params = {str(key): str(value) for key, value in params.items()}
@@ -1713,7 +1714,8 @@ def fix_provider_url(actual_url, source, checkin, checkout):
             for key in (
                 "show_room", "ext_price_total", "ext_price_tax", "sr_pri_blocks",
                 "all_sr_blocks", "highlighted_blocks", "matching_block_id", "srepoch",
-                "srpvid", "edgtid", "efpc", "ts", "label", "utm_content",
+                "srpvid", "edgtid", "efpc", "ts", "label", "utm_content", "exrt", "xfc",
+                "hca", "req_adults", "group_children", "req_children",
             ):
                 params.pop(key, None)
         elif source in ("Expedia", "Hotels.com"):
@@ -1833,7 +1835,7 @@ def fetch_google_hotels(dest, checkin, checkout, state):
     else:
         entity = ""
         city_name = dest["city"]
-        for attempt in range(2):
+        for attempt in range(3):
             page = browser_get(
                 "https://www.google.com/travel/search",
                 {"q": query, "hl": "en", "curr": "USD", "gl": "US"},
