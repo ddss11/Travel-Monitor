@@ -16,7 +16,6 @@ import html
 import json
 import os
 import re
-import statistics
 import time
 import unicodedata
 import urllib.error
@@ -62,7 +61,7 @@ MAX_ARTICLE_CHARS = 16000
 
 MIN_HOTEL_DISCOUNT_PCT = 20
 MAX_HOTEL_DEALS = 40
-HOTEL_HISTORY_MAX = 15
+MAX_REPORT_HOTELS = 10
 HOTEL_WINDOW_NIGHTS = 7
 HOTEL_GUESTS = 2
 HOTEL_TIME_BUDGET = 480
@@ -1701,7 +1700,39 @@ def google_hotel_prices_url(item_url):
         return ""
 
 
-def parse_google_hotel_providers(html_text):
+def fix_provider_url(actual_url, source, checkin, checkout):
+    try:
+        parsed = urllib.parse.urlparse(actual_url)
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        if source == "Booking.com":
+            params["checkin"] = [checkin.isoformat()]
+            params["checkout"] = [checkout.isoformat()]
+            params["group_adults"] = [str(HOTEL_GUESTS)]
+            params["no_rooms"] = ["1"]
+            params["selected_currency"] = ["USD"]
+            for key in (
+                "show_room", "ext_price_total", "ext_price_tax", "sr_pri_blocks",
+                "all_sr_blocks", "highlighted_blocks", "matching_block_id", "srepoch",
+                "srpvid", "edgtid", "efpc", "ts", "label", "utm_content",
+            ):
+                params.pop(key, None)
+        elif source in ("Expedia", "Hotels.com"):
+            params["startDate"] = [checkin.isoformat()]
+            params["endDate"] = [checkout.isoformat()]
+            params["adults"] = [str(HOTEL_GUESTS)]
+            params["currency"] = ["USD"]
+            for key in (
+                "mpf", "mpj", "mpr", "mpl", "mpe", "mpp", "rateplanid", "mpm", "mpn",
+                "mpo", "MDPDTL", "MDPCID", "ct", "utm_content", "utm_term", "ad",
+            ):
+                params.pop(key, None)
+        query = urllib.parse.urlencode(params, doseq=True)
+        return urllib.parse.urlunparse(parsed._replace(query=query))
+    except Exception:
+        return actual_url
+
+
+def parse_google_hotel_providers(html_text, checkin, checkout):
     """Достаёт живые цены Booking.com / Expedia / Hotels.com из вкладки «Цены» Google Hotels."""
     out = {}
     if not html_text:
@@ -1734,6 +1765,7 @@ def parse_google_hotel_providers(html_text):
         price = to_num(m_price.group(1))
         if not price or price < 15:
             continue
+        actual_url = fix_provider_url(actual_url, source, checkin, checkout)
         old = out.get(source)
         if old is None or price < old["price_per_night"]:
             out[source] = {
@@ -1799,12 +1831,18 @@ def fetch_google_hotels(dest, checkin, checkout, state):
         entity = cached["entity"]
         city_name = cached.get("name") or dest["city"]
     else:
-        page = browser_get(
-            "https://www.google.com/travel/search",
-            {"q": query, "hl": "en", "curr": "USD", "gl": "US"},
-        )
-        entity = extract_google_city_entity(page)
-        city_name = extract_google_city_name(page, dest["city"])
+        entity = ""
+        city_name = dest["city"]
+        for attempt in range(2):
+            page = browser_get(
+                "https://www.google.com/travel/search",
+                {"q": query, "hl": "en", "curr": "USD", "gl": "US"},
+            )
+            entity = extract_google_city_entity(page)
+            city_name = extract_google_city_name(page, dest["city"])
+            if entity:
+                break
+            time.sleep(1 + attempt)
         if entity:
             cache[dest["city"]] = {"entity": entity, "name": city_name}
         else:
@@ -1980,7 +2018,6 @@ def scan_hotels(now, local_now, state):
     errors = {name: 0 for name in HOTEL_SOURCE_NAMES}
     checkin, checkout = hotel_window(local_now.date())
     nights = (checkout - checkin).days
-    observations = {}
     deals = []
     deadline = time.time() + HOTEL_TIME_BUDGET
     partial = False
@@ -2020,15 +2057,13 @@ def scan_hotels(now, local_now, state):
                 continue
             key = hotel_history_key(dest["city"], deal["hotel"], checkin, checkout)
             deal["key"] = key
-            price_observations = [item["price_per_night"]]
             try:
                 detail_url = google_hotel_prices_url(item.get("url"))
                 if detail_url:
                     page = browser_get(detail_url)
-                    providers = parse_google_hotel_providers(page)
+                    providers = parse_google_hotel_providers(page, checkin, checkout)
                     for source, provider in providers.items():
                         status[source]["found"] += 1
-                        price_observations.append(provider["price_per_night"])
                         if source not in deal["sources"]:
                             deal["sources"] = sorted(set(deal["sources"] + [source]))
                         if provider["price_per_night"] < deal["price_per_night"]:
@@ -2045,7 +2080,6 @@ def scan_hotels(now, local_now, state):
             except Exception as exc:
                 errors["Google Hotels"] += 1
                 print(f"[warn] цены отеля {deal['hotel']}: {exc}", flush=True)
-            observations.setdefault(key, []).extend(price_observations)
             if deal["discount_pct"] >= MIN_HOTEL_DISCOUNT_PCT:
                 deals.append(deal)
 
@@ -2059,7 +2093,6 @@ def scan_hotels(now, local_now, state):
                 continue
             key = hotel_history_key(dest["city"], deal["hotel"], checkin, checkout)
             deal["key"] = key
-            observations.setdefault(key, []).append(item["price_per_night"])
             deals.append(deal)
 
     # Один отель — одна карточка; источники объединяем, цену берём минимальную.
@@ -2223,7 +2256,7 @@ def plural_ru(n, one, few, many):
     return many
 
 
-def build_report(notify_deals, notify_hotels, local_now):
+def build_report(notify_deals, notify_hotels, local_now, hotel_total=None):
     parts = [
         f"Мониторинг путешествий · {local_now.strftime('%d.%m %H:%M')} America/New_York",
         "MCO / MIA · перелёты и отели",
@@ -2242,6 +2275,8 @@ def build_report(notify_deals, notify_hotels, local_now):
         parts.extend(["", "ОТЕЛИ (реальная скидка от обычной цены)"])
         for i, deal in enumerate(notify_hotels, 1):
             parts.append(describe_hotel(deal, i))
+        if hotel_total and hotel_total > len(notify_hotels):
+            parts.append(f"   В спейсе ещё {hotel_total - len(notify_hotels)} отелей с сильными ценами.")
     parts.extend(["", "Ничего не бронируется и не оплачивается автоматически."])
     return "\n".join(parts)
 
@@ -2498,9 +2533,10 @@ def main():
     state["report_updated_at"] = now.isoformat()
     state["manual_run"] = os.environ.get("FORCE_RUN") == "1"
 
+    report_hotels = notify_hotels[:MAX_REPORT_HOTELS]
     delivered = False
-    if notify_deals or notify_hotels:
-        report = build_report(notify_deals, notify_hotels, local_now)
+    if notify_deals or report_hotels:
+        report = build_report(notify_deals, report_hotels, local_now, hotel_total=len(hotels))
         write_report(report)
         delivered = send_telegram(report, state)
         write_summary(
@@ -2517,13 +2553,19 @@ def main():
                 "price": deal["price_usd"],
                 "title": f"{deal['origin']}-{deal['destination']} {deal['depart_date']}",
             }
-        for hotel in notify_hotels:
+        # В отчёт попадают только лучшие 10 отелей, но остальные тоже считаем
+        # просмотренными, чтобы не присылать их пачкой на следующий день.
+        for hotel in hotels:
             key = hotel["key"]
             old = hotel_seen.get(key) or {}
+            old_price = old.get("price")
+            price = float(hotel["price_per_night"])
+            if old_price is not None:
+                price = min(price, float(old_price))
             hotel_seen[key] = {
                 "first": old.get("first") or now.isoformat(),
-                "notified": now.isoformat(),
-                "price": hotel["price_per_night"],
+                "notified": old.get("notified") or now.isoformat(),
+                "price": price,
                 "title": f"{hotel.get('hotel')} {hotel.get('city')} {hotel.get('checkin')}",
             }
         state["last_notified_at"] = now.isoformat()
