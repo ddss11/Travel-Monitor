@@ -1455,10 +1455,37 @@ def _b64url_encode(data):
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
 
+class TsLinkParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.candidates = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in ("a", "link"):
+            return
+        for key, value in attrs:
+            if key in ("href", "src") and value and "ts=" in value:
+                try:
+                    url = urllib.parse.urljoin("https://www.google.com", html.unescape(value))
+                    params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                    for candidate in params.get("ts", []):
+                        if candidate:
+                            self.candidates.append(candidate)
+                except Exception:
+                    continue
+
+
 def extract_google_hotel_ts(html_text):
     if not html_text:
         return None
-    candidates = re.findall(r"ts(?:=|%3D)([A-Za-z0-9_\-]+)", html_text)
+    candidates = []
+    parser = TsLinkParser()
+    try:
+        parser.feed(html_text)
+    except Exception:
+        pass
+    candidates.extend(parser.candidates)
+    candidates.extend(re.findall(r"ts(?:=|%3D)([A-Za-z0-9_\-]+)", html_text))
     for candidate in candidates:
         try:
             data = _b64url_decode(candidate)
@@ -1476,9 +1503,11 @@ def extract_google_hotel_ts(html_text):
                 sample.append((len(candidate), f"decode error: {exc}"))
         print(f"[warn] Google Hotels: ts candidates={len(candidates)}, sample={sample}", flush=True)
     else:
-        idx = html_text.find("ts=")
-        if idx >= 0:
-            print(f"[warn] Google Hotels: ts= found but regex empty: {html_text[max(0, idx - 60):idx + 160]!r}", flush=True)
+        print(
+            f"[warn] Google Hotels: ts не найден в ссылках (href_ts={len(parser.candidates)}, "
+            f"&ts= {'&ts=' in html_text}, ts%3D={'ts%3D' in html_text})",
+            flush=True,
+        )
     return None
 
 
