@@ -1771,16 +1771,15 @@ def calendar_graph_prices(session, origin, destination, dep_date, ret_date):
         passengers=Passengers(adults=1),
         language="en-US",
         currency="USD",
-        max_price=CALENDAR_MAX_PRICE,
     )
-    raw_url = query.url()
-    tfs = ""
-    for part in urllib.parse.urlsplit(raw_url).query.split("&"):
-        if part.startswith("tfs="):
-            tfs = part[4:]
-            break
-    params = [("tfs", tfs), ("hl", "en"), ("curr", "USD"), ("gl", "US")]
-    url = "https://www.google.com/travel/flights/search?" + urllib.parse.urlencode(params)
+    params = {
+        "tfs": query.to_str(),
+        "tfu": "EgQIABABIgA",
+        "hl": "en",
+        "curr": "USD",
+        "gl": "US",
+    }
+    url = "https://www.google.com/travel/flights?" + urllib.parse.urlencode(params)
     return session.calendar_graph(url)
 
 
