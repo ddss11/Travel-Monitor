@@ -1135,10 +1135,11 @@ def fast_flights_available():
 
 
 GF_FAIL_REASON = ""
+GF_FAIL_SAMPLE = ""
 
 
 def _google_flights_json(html_text):
-    global GF_FAIL_REASON
+    global GF_FAIL_REASON, GF_FAIL_SAMPLE
     if not html_text:
         GF_FAIL_REASON = "empty"
         return None
@@ -1164,8 +1165,9 @@ def _google_flights_json(html_text):
         GF_FAIL_REASON = "bad_json"
         return None
     if isinstance(payload, list) and len(payload) < 5:
-        blob = json.dumps(payload)[:200]
-        GF_FAIL_REASON = "error_response" if "ErrorResponse" in blob or "ErrorResponse" in html_text[:4000] else "short_payload"
+        blob = json.dumps(payload)
+        GF_FAIL_REASON = "error_response" if "ErrorResponse" in blob else "short_payload"
+        GF_FAIL_SAMPLE = blob[:260]
         return payload
     GF_FAIL_REASON = ""
     return payload
@@ -1311,7 +1313,6 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
     html_text = fetch_google_flights_page(query)
     parsed = parse_google_flights_html(html_text)
     if not parsed:
-        GOOGLE_CACHE[key] = None
         return None
     live = {
         "price": float(parsed["price"]),
@@ -3699,6 +3700,7 @@ def scan_calendars(now, local_now, deals, state):
 
             day_map = {}
             fail_reasons = {}
+            live_results = {}
             offsets = list(range(CALENDAR_DAYS))
             offsets.sort(
                 key=lambda off: (
@@ -3706,6 +3708,52 @@ def scan_calendars(now, local_now, deals, state):
                 ).get("checked_at")
                 or ""
             )
+            if use_live_pages:
+                pending = list(offsets)
+                passes = 0
+                while pending and passes < 4 and not stop and time.time() <= deadline:
+                    if passes:
+                        time.sleep(min(15, 5 * passes))
+                    next_pending = []
+                    streak = 0
+                    for offset in pending:
+                        if stop or time.time() > deadline:
+                            next_pending.append(offset)
+                            continue
+                        dep = today + timedelta(days=offset)
+                        ret = dep + timedelta(days=CALENDAR_NIGHTS)
+                        dep_s = dep.isoformat()
+                        live = None
+                        try:
+                            live = google_live_search(
+                                meta["origin"],
+                                meta["destination"],
+                                dep,
+                                ret,
+                                CALENDAR_MAX_PRICE,
+                                seat="economy",
+                            )
+                            failures = 0
+                        except Exception as exc:
+                            failures += 1
+                            print(
+                                f"[warn] календарь {meta['origin']}-{meta['destination']} {dep_s}: {exc}",
+                                flush=True,
+                            )
+                            if failures >= 4:
+                                stop = True
+                        if live and live.get("price"):
+                            live_results[dep_s] = live
+                            streak = 0
+                            time.sleep(0.7)
+                        else:
+                            reason_key = GF_FAIL_REASON or "none"
+                            fail_reasons[reason_key] = fail_reasons.get(reason_key, 0) + 1
+                            next_pending.append(offset)
+                            streak += 1
+                            time.sleep(0.4 if streak < 5 else min(3.0, 0.4 * streak))
+                    pending = next_pending
+                    passes += 1
 
             for offset in offsets:
                 dep = today + timedelta(days=offset)
@@ -3719,30 +3767,7 @@ def scan_calendars(now, local_now, deals, state):
                     value = graph.get(dep_s)
                     if isinstance(value, (int, float)) and value > 0:
                         graph_price = float(value)
-                live = None
-                if use_live_pages and not stop and time.time() <= deadline:
-                    time.sleep(0.8)
-                    try:
-                        live = google_live_search(
-                            meta["origin"],
-                            meta["destination"],
-                            dep,
-                            ret,
-                            CALENDAR_MAX_PRICE,
-                            seat="economy",
-                        )
-                        if live is None:
-                            reason_key = GF_FAIL_REASON or "none"
-                            fail_reasons[reason_key] = fail_reasons.get(reason_key, 0) + 1
-                        failures = 0
-                    except Exception as exc:
-                        failures += 1
-                        print(
-                            f"[warn] календарь {meta['origin']}-{meta['destination']} {dep_s}: {exc}",
-                            flush=True,
-                        )
-                        if failures >= 4:
-                            stop = True
+                live = live_results.get(dep_s)
                 bad, reason = inconvenience(dep, ret, local_now)
                 weekend = dep.weekday() >= 4
                 if graph_price:
@@ -3867,6 +3892,8 @@ def scan_calendars(now, local_now, deals, state):
             print(f"[info] календарь {key}: {filled}/{len(days)} дат", flush=True)
             if fail_reasons:
                 print(f"[debug] календарь {key} причины: {fail_reasons}", flush=True)
+                if GF_FAIL_SAMPLE:
+                    print(f"[debug] календарь {key} пример: {GF_FAIL_SAMPLE}", flush=True)
             priced_dates = [day["depart"][5:] for day in days if day.get("price_usd")]
             print(f"[debug] календарь {key} даты: {','.join(priced_dates)}", flush=True)
     finally:
