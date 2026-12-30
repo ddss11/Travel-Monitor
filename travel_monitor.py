@@ -1134,8 +1134,13 @@ def fast_flights_available():
         return False
 
 
+GF_FAIL_REASON = ""
+
+
 def _google_flights_json(html_text):
+    global GF_FAIL_REASON
     if not html_text:
+        GF_FAIL_REASON = "empty"
         return None
     match = re.search(r'<script[^>]*class="[^"]*ds:1[^"]*"[^>]*>([\s\S]*?)</script>', html_text, re.I)
     js = match.group(1) if match else ""
@@ -1146,15 +1151,23 @@ def _google_flights_json(html_text):
         if idx >= 0:
             js = html_text[idx : idx + 200000]
     if not js:
+        GF_FAIL_REASON = "unsupported" if len(html_text) < 300000 else "no_ds1"
         return None
     data_idx = js.find("data:")
     if data_idx < 0:
+        GF_FAIL_REASON = "no_data"
         return None
     text = js[data_idx + 5 :].lstrip()
     try:
         payload, _ = json.JSONDecoder().raw_decode(text)
     except Exception:
+        GF_FAIL_REASON = "bad_json"
         return None
+    if isinstance(payload, list) and len(payload) < 5:
+        blob = json.dumps(payload)[:200]
+        GF_FAIL_REASON = "error_response" if "ErrorResponse" in blob or "ErrorResponse" in html_text[:4000] else "short_payload"
+        return payload
+    GF_FAIL_REASON = ""
     return payload
 
 
@@ -1178,8 +1191,12 @@ def _extract_numeric_price(value):
 
 
 def parse_google_flights_html(html_text):
+    global GF_FAIL_REASON
     payload = _google_flights_json(html_text)
     if not isinstance(payload, list):
+        GF_FAIL_REASON = GF_FAIL_REASON or "no_payload"
+        return None
+    if len(payload) < 5:
         return None
     entries = []
     for index in (2, 3):
@@ -1189,6 +1206,7 @@ def parse_google_flights_html(html_text):
         if isinstance(block, list) and block and isinstance(block[0], list):
             entries.extend(block[0])
     if not entries:
+        GF_FAIL_REASON = "no_entries"
         return None
     best = None
     for entry in entries:
@@ -1214,6 +1232,8 @@ def parse_google_flights_html(html_text):
         }
         if best is None or candidate["price"] < best["price"]:
             best = candidate
+    if best is None:
+        GF_FAIL_REASON = "no_price"
     return best
 
 
@@ -3678,6 +3698,7 @@ def scan_calendars(now, local_now, deals, state):
             use_live_pages = not graph
 
             day_map = {}
+            fail_reasons = {}
             offsets = list(range(CALENDAR_DAYS))
             offsets.sort(
                 key=lambda off: (
@@ -3710,6 +3731,9 @@ def scan_calendars(now, local_now, deals, state):
                             CALENDAR_MAX_PRICE,
                             seat="economy",
                         )
+                        if live is None:
+                            reason_key = GF_FAIL_REASON or "none"
+                            fail_reasons[reason_key] = fail_reasons.get(reason_key, 0) + 1
                         failures = 0
                     except Exception as exc:
                         failures += 1
@@ -3841,6 +3865,10 @@ def scan_calendars(now, local_now, deals, state):
                 "days": days,
             }
             print(f"[info] календарь {key}: {filled}/{len(days)} дат", flush=True)
+            if fail_reasons:
+                print(f"[debug] календарь {key} причины: {fail_reasons}", flush=True)
+            priced_dates = [day["depart"][5:] for day in days if day.get("price_usd")]
+            print(f"[debug] календарь {key} даты: {','.join(priced_dates)}", flush=True)
     finally:
         close_gf_browser()
 
