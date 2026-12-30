@@ -1395,6 +1395,7 @@ class _GFCDP:
         self.ws = _GFWebSocket(u.hostname, u.port, path)
         self._id = 0
         self.reqs = {}
+        self.logs = []
 
     def _on_event(self, method, params):
         if method == "Network.requestWillBeSent":
@@ -1409,6 +1410,21 @@ class _GFCDP:
                 for item in items:
                     if item["id"] == rid:
                         item["done"] = True
+        elif method == "Runtime.exceptionThrown":
+            details = params.get("exceptionDetails") or {}
+            text = details.get("text") or ""
+            exc = (details.get("exception") or {}).get("description") or ""
+            self.logs.append(f"EXC {text} {exc}"[:300])
+            self.logs = self.logs[-6:]
+        elif method == "Log.entryAdded":
+            entry = params.get("entry") or {}
+            self.logs.append(f"LOG {entry.get('level')}: {entry.get('text')}"[:300])
+            self.logs = self.logs[-6:]
+        elif method == "Runtime.consoleAPICalled":
+            args = params.get("args") or []
+            text = " ".join(str(a.get("value") or a.get("description") or "") for a in args)
+            self.logs.append(f"CONSOLE {params.get('type')}: {text}"[:300])
+            self.logs = self.logs[-6:]
 
     def call(self, method, params=None, timeout=30):
         self._id += 1
@@ -1555,6 +1571,8 @@ class GFCalendarBrowser:
             self.cdp = _GFCDP(page["webSocketDebuggerUrl"])
             self.cdp.call("Network.enable", timeout=10)
             self.cdp.call("Page.enable", timeout=10)
+            self.cdp.call("Runtime.enable", timeout=10)
+            self.cdp.call("Log.enable", timeout=10)
         except Exception as exc:
             self.close()
             raise RuntimeError(f"CDP: {exc}")
@@ -1631,48 +1649,64 @@ class GFCalendarBrowser:
                 pass
         return None
 
+    def _click_price_graph(self):
+        return self._eval("""(() => {
+          const re = /price graph/i;
+          const nodes = document.querySelectorAll("button, [role='button'], [aria-label], [data-tooltip]");
+          for (const e of nodes) {
+            const text = [
+              e.innerText || "",
+              e.getAttribute("aria-label") || "",
+              e.getAttribute("data-tooltip") || "",
+              e.getAttribute("title") || ""
+            ].join(" ");
+            if (re.test(text)) {
+              e.click();
+              return text.trim().slice(0, 80);
+            }
+          }
+          return "";
+        })()""", timeout=8) or ""
+
+    def _page_info(self):
+        try:
+            return self._eval("""(() => {
+              const t = (document.body && document.body.innerText) || "";
+              const labels = [...document.querySelectorAll("button, [role='button'], [aria-label]")]
+                .map(e => (e.innerText || e.getAttribute("aria-label") || "").trim())
+                .filter(s => /price|graph|date grid|cheap/i.test(s))
+                .slice(0, 15);
+              return (document.title || "") + " @ " + location.href +
+                " :: text=" + t.replace(/\\s+/g, " ").slice(0, 420) +
+                " :: labels=" + labels.join(" | ").slice(0, 300) +
+                " :: logs=" + JSON.stringify(window.__gfLogs || []);
+            })()""", timeout=8)
+        except Exception as exc:
+            return f"eval error {exc}"
+
     def calendar_graph(self, page_url):
         self.ensure()
         since = len(self.cdp.reqs.get("GetCalendarGraph", []))
         res = self.cdp.call("Page.navigate", {"url": page_url}, timeout=25)
         if res.get("errorText"):
             raise RuntimeError(f"навигация: {res['errorText']}")
-        ready = """(() => {
-          const label = (e) => ((e.innerText || "") + " " + (e.getAttribute("aria-label") || "")).toLowerCase();
-          const b = [...document.querySelectorAll("button")].find(e => label(e).includes("price graph"));
-          const t = (document.body && document.body.innerText) || "";
-          return !!(b && /Top flights|Search results|results returned/i.test(t));
-        })()"""
-        if not self._wait_js(ready, 30):
-            info = ""
-            try:
-                info = self._eval("""(() => {
-                  const t = (document.body && document.body.innerText) || "";
-                  const bs = [...document.querySelectorAll("button")].slice(0, 40)
-                    .map(e => (e.innerText || e.getAttribute("aria-label") || "").trim())
-                    .filter(Boolean);
-                  return (document.title || "") + " @ " + location.href + " :: " + t.slice(0, 260) +
-                    " :: BUTTONS " + bs.join(" | ").slice(0, 400);
-                })()""", timeout=8)
-            except Exception as exc:
-                info = f"eval error {exc}"
-            raise RuntimeError(f"результаты на странице не появились: {info}")
         body = None
-        for _ in range(3):
-            try:
-                self._eval("""(() => {
-                  const label = (e) => ((e.innerText || "") + " " + (e.getAttribute("aria-label") || "")).toLowerCase();
-                  const b = [...document.querySelectorAll("button")].find(e => label(e).includes("price graph"));
-                  if (b) b.click();
-                  return !!b;
-                })()""")
-            except Exception:
-                pass
-            body = self._wait_rpc("GetCalendarGraph", since, 6)
-            if body:
-                break
+        deadline = time.time() + 40
+        while time.time() < deadline and not body:
+            clicked = self._click_price_graph()
+            if clicked:
+                body = self._wait_rpc("GetCalendarGraph", since, 5)
+                if body:
+                    break
+            else:
+                try:
+                    self._eval("1", timeout=5)
+                except Exception:
+                    pass
+                time.sleep(0.8)
         if not body:
-            raise RuntimeError("нет ответа GetCalendarGraph")
+            logs = " ;; ".join(self.cdp.logs[-4:])
+            raise RuntimeError(f"нет ответа GetCalendarGraph: {self._page_info()} :: {logs}")
         payload = _gf_wrb_payload(body)
         cal = payload[1] if isinstance(payload, list) and len(payload) > 1 else None
         out = {}
@@ -1739,7 +1773,7 @@ def calendar_graph_prices(session, origin, destination, dep_date, ret_date):
         currency="USD",
         max_price=CALENDAR_MAX_PRICE,
     )
-    url = query.url()
+    url = query.url().replace("hl=en-US", "hl=en")
     if "gl=" not in url:
         url += "&gl=US"
     return session.calendar_graph(url)
