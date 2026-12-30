@@ -1739,7 +1739,10 @@ def calendar_graph_prices(session, origin, destination, dep_date, ret_date):
         currency="USD",
         max_price=CALENDAR_MAX_PRICE,
     )
-    return session.calendar_graph(_google_flights_page_url(query))
+    url = query.url()
+    if "gl=" not in url:
+        url += "&gl=US"
+    return session.calendar_graph(url)
 
 
 EXPLORE_DESTINATIONS = [
