@@ -1127,7 +1127,7 @@ def fast_flights_available():
         return False
 
 
-GOOGLE_PARSE_DEBUG = 3
+GOOGLE_PARSE_DEBUG = 5
 
 
 def _gf_debug(message):
@@ -1165,6 +1165,11 @@ def _google_flights_json(html_text):
     except Exception as exc:
         _gf_debug(f"json error {exc} head={text[:120]!r}")
         return None
+    if isinstance(payload, list) and len(payload) < 5:
+        _gf_debug(
+            f"short payload len={len(payload)} html_len={len(html_text)} js_len={len(js)} "
+            f"js_head={js[:140]!r} text_head={text[:140]!r}"
+        )
     return payload
 
 
