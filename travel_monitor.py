@@ -1126,6 +1126,87 @@ def fast_flights_available():
         return False
 
 
+def _google_flights_json(html_text):
+    if not html_text:
+        return None
+    match = re.search(r'<script[^>]*class="[^"]*ds:1[^"]*"[^>]*>([\s\S]*?)</script>', html_text, re.I)
+    js = match.group(1) if match else ""
+    if not js:
+        idx = html_text.find("key: 'ds:1'")
+        if idx < 0:
+            idx = html_text.find('key: "ds:1"')
+        if idx >= 0:
+            js = html_text[idx : idx + 200000]
+    if not js:
+        return None
+    data_idx = js.find("data:")
+    if data_idx < 0:
+        return None
+    text = js[data_idx + 5 :].lstrip()
+    try:
+        payload, _ = json.JSONDecoder().raw_decode(text)
+    except Exception as exc:
+        print(f"[warn] Google Flights json: {exc}", flush=True)
+        return None
+    return payload
+
+
+def _extract_numeric_price(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if number > 0 else None
+    if isinstance(value, list):
+        for item in value:
+            price = _extract_numeric_price(item)
+            if price:
+                return price
+    if isinstance(value, dict):
+        for item in value.values():
+            price = _extract_numeric_price(item)
+            if price:
+                return price
+    return None
+
+
+def parse_google_flights_html(html_text):
+    payload = _google_flights_json(html_text)
+    if not isinstance(payload, list):
+        return None
+    try:
+        entries = payload[3][0]
+    except Exception:
+        entries = None
+    if not entries or not isinstance(entries, list):
+        return None
+    best = None
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) < 2:
+            continue
+        flight = entry[0]
+        if not isinstance(flight, list) or len(flight) < 3:
+            continue
+        price = _extract_numeric_price(entry[1])
+        if not price:
+            continue
+        names = flight[1] if isinstance(flight[1], list) else []
+        airlines = [str(name) for name in names if name]
+        if not airlines and flight[0]:
+            airlines = [str(flight[0])]
+        segments = flight[2] if isinstance(flight[2], list) else []
+        stops = max(0, len(segments) - 1)
+        candidate = {
+            "price": price,
+            "airlines": airlines,
+            "stops": stops,
+            "direct": stops == 0,
+        }
+        if best is None or candidate["price"] < best["price"]:
+            best = candidate
+    return best
+
+
 def google_live_search(origin, destination, dep_date, ret_date, max_price, seat="economy"):
     """Возвращает самый дешёвый живой вариант туда-обратно или None."""
     dep_s = dep_date.isoformat() if isinstance(dep_date, date) else str(dep_date)
@@ -1134,7 +1215,8 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
     if key in GOOGLE_CACHE:
         return GOOGLE_CACHE[key]
 
-    from fast_flights import FlightQuery, FlightsNotFound, Passengers, create_query, get_flights
+    from fast_flights import FlightQuery, Passengers, create_query
+    from fast_flights.fetcher import fetch_flights_html
 
     query = create_query(
         flights=[
@@ -1148,29 +1230,29 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         currency="USD",
         max_price=int(max_price),
     )
+    html = ""
     try:
-        result = get_flights(query)
-    except FlightsNotFound:
+        html = fetch_flights_html(query) or ""
+    except Exception as exc:
+        print(f"[warn] Google Flights fetch {origin}-{destination}: {exc}", flush=True)
+    if not html:
+        try:
+            html = browser_get(query.url()) or ""
+        except Exception as exc:
+            print(f"[warn] Google Flights browser {origin}-{destination}: {exc}", flush=True)
+            html = ""
+    if not html:
         GOOGLE_CACHE[key] = None
         return None
-
-    priced = [flight for flight in result if getattr(flight, "price", None)]
-    if not priced:
+    parsed = parse_google_flights_html(html)
+    if not parsed:
         GOOGLE_CACHE[key] = None
         return None
-    best = min(priced, key=lambda flight: flight.price)
-
-    names = {}
-    metadata = getattr(result, "metadata", None)
-    for airline in getattr(metadata, "airlines", []) or []:
-        names[getattr(airline, "code", "")] = getattr(airline, "name", "")
-    airlines = [names.get(code, code) for code in (best.airlines or []) if code]
-    stops = max(0, len(best.flights or []) - 1)
     live = {
-        "price": float(best.price),
-        "airlines": airlines,
-        "stops": stops,
-        "direct": stops == 0,
+        "price": float(parsed["price"]),
+        "airlines": parsed["airlines"],
+        "stops": parsed["stops"],
+        "direct": parsed["direct"],
         "booking_url": query.url(),
     }
     GOOGLE_CACHE[key] = live
