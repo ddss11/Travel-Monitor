@@ -1773,9 +1773,14 @@ def calendar_graph_prices(session, origin, destination, dep_date, ret_date):
         currency="USD",
         max_price=CALENDAR_MAX_PRICE,
     )
-    url = query.url().replace("hl=en-US", "hl=en")
-    if "gl=" not in url:
-        url += "&gl=US"
+    raw_url = query.url()
+    tfs = ""
+    for part in urllib.parse.urlsplit(raw_url).query.split("&"):
+        if part.startswith("tfs="):
+            tfs = part[4:]
+            break
+    params = [("tfs", tfs), ("hl", "en"), ("curr", "USD"), ("gl", "US")]
+    url = "https://www.google.com/travel/flights/search?" + urllib.parse.urlencode(params)
     return session.calendar_graph(url)
 
 
