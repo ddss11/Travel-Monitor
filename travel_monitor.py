@@ -1151,27 +1151,6 @@ def _google_flights_json(html_text):
     return payload
 
 
-GOOGLE_DEBUG_LEFT = 4
-
-
-def _google_debug_html(label, html_text):
-    global GOOGLE_DEBUG_LEFT
-    if GOOGLE_DEBUG_LEFT <= 0:
-        return
-    GOOGLE_DEBUG_LEFT -= 1
-    text = html_text or ""
-    print(
-        f"[debug] Google {label}: len={len(text)} ds1={'ds:1' in text} "
-        f"verify={'Verifying' in text} sorry={'sorry' in text.lower()}",
-        flush=True,
-    )
-    idx = text.find("ds:1")
-    if idx >= 0:
-        print(f"[debug] Google {label} snippet: {text[max(0, idx - 120):idx + 360]!r}", flush=True)
-    else:
-        print(f"[debug] Google {label} head: {text[:400]!r}", flush=True)
-
-
 def _extract_numeric_price(value):
     if isinstance(value, bool):
         return None
@@ -1195,11 +1174,14 @@ def parse_google_flights_html(html_text):
     payload = _google_flights_json(html_text)
     if not isinstance(payload, list):
         return None
-    try:
-        entries = payload[3][0]
-    except Exception:
-        entries = None
-    if not entries or not isinstance(entries, list):
+    entries = []
+    for index in (2, 3):
+        if len(payload) <= index:
+            continue
+        block = payload[index]
+        if isinstance(block, list) and block and isinstance(block[0], list):
+            entries.extend(block[0])
+    if not entries:
         return None
     best = None
     for entry in entries:
@@ -1256,17 +1238,13 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         html = fetch_flights_html(query) or ""
     except Exception as exc:
         print(f"[warn] Google Flights fetch {origin}-{destination}: {exc}", flush=True)
-    parsed = parse_google_flights_html(html)
-    if not parsed:
-        _google_debug_html(f"fetch {origin}-{destination} {dep_s}", html)
+    if not html:
         try:
-            html2 = browser_get(query.url()) or ""
+            html = browser_get(query.url()) or ""
         except Exception as exc:
             print(f"[warn] Google Flights browser {origin}-{destination}: {exc}", flush=True)
-            html2 = ""
-        parsed = parse_google_flights_html(html2)
-        if not parsed:
-            _google_debug_html(f"browser {origin}-{destination} {dep_s}", html2)
+            html = ""
+    parsed = parse_google_flights_html(html)
     if not parsed:
         GOOGLE_CACHE[key] = None
         return None
