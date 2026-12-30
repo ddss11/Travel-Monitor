@@ -1218,11 +1218,13 @@ def parse_google_flights_html(html_text):
 
 
 def _google_flights_page_url(query):
-    url = query.url()
-    url = url.replace("/travel/flights/search?", "/travel/flights?")
-    if "gl=" not in url:
-        url += "&gl=US"
-    return url
+    params = {
+        "tfs": query.to_str(),
+        "hl": getattr(query, "language", None) or "en-US",
+        "curr": getattr(query, "currency", None) or "USD",
+        "gl": "US",
+    }
+    return "https://www.google.com/travel/flights?" + urllib.parse.urlencode(params)
 
 
 GOOGLE_OPENER = None
@@ -1298,7 +1300,7 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         "airlines": parsed["airlines"],
         "stops": parsed["stops"],
         "direct": parsed["direct"],
-        "booking_url": query.url(),
+        "booking_url": _google_flights_page_url(query),
     }
     GOOGLE_CACHE[key] = live
     return live
@@ -3683,7 +3685,7 @@ def scan_calendars(now, local_now, deals, state):
                         graph_price = float(value)
                 live = None
                 if use_live_pages and not stop and time.time() <= deadline:
-                    time.sleep(1.8)
+                    time.sleep(1.0)
                     try:
                         live = google_live_search(
                             meta["origin"],
