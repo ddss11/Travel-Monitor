@@ -1239,6 +1239,12 @@ def google_opener():
 def fetch_google_flights_page(query):
     url = _google_flights_page_url(query)
     try:
+        html_text = browser_get(url, timeout=45)
+        if html_text:
+            return html_text
+    except Exception as exc:
+        print(f"[warn] Google Flights primp {url.split('?')[0]}: {exc}", flush=True)
+    try:
         req = urllib.request.Request(
             url,
             headers={
@@ -1257,11 +1263,7 @@ def fetch_google_flights_page(query):
                 return html_text
     except Exception as exc:
         print(f"[warn] Google Flights page {url.split('?')[0]}: {exc}", flush=True)
-    try:
-        return browser_get(url) or ""
-    except Exception as exc:
-        print(f"[warn] Google Flights primp {url.split('?')[0]}: {exc}", flush=True)
-        return ""
+    return ""
 
 
 def google_live_search(origin, destination, dep_date, ret_date, max_price, seat="economy"):
