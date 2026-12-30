@@ -61,6 +61,12 @@ MAX_ARTICLE_CHARS = 16000
 MAX_PRICE_HISTORY_ENTRIES = 60
 MAX_PRICE_HISTORY_KEYS = 400
 
+CALENDAR_DAYS = 60
+CALENDAR_NIGHTS = 7
+CALENDAR_MAX_PRICE = 6000
+CALENDAR_TIME_BUDGET = 300
+MAX_CALENDARS = 8
+
 MIN_HOTEL_DISCOUNT_PCT = 20
 MAX_HOTEL_DEALS = 40
 MAX_REPORT_HOTELS = 10
@@ -2944,6 +2950,170 @@ def scan_awards(now, local_now, deals, hotels):
     return result, bonuses, sources
 
 
+def calendar_key(origin, destination):
+    return f"{(origin or '').upper()}|{(destination or '').upper()}"
+
+
+def scan_calendars(now, local_now, deals, state):
+    existing = state.get("calendars") if isinstance(state.get("calendars"), dict) else {}
+    calendars = dict(existing)
+    routes = {}
+    for deal in deals or []:
+        origin = (deal.get("origin") or "").upper()
+        destination = (deal.get("destination") or "").upper()
+        if origin not in ORIGIN_CITIES or not destination:
+            continue
+        key = calendar_key(origin, destination)
+        if key in routes:
+            continue
+        routes[key] = {
+            "origin": origin,
+            "destination": destination,
+            "city": deal.get("destination_city") or destination,
+            "country": deal.get("destination_country") or "",
+            "region": deal.get("region") or "us",
+        }
+    if not routes:
+        return calendars
+
+    today = local_now.date()
+    deadline = time.time() + CALENDAR_TIME_BUDGET
+    failures = 0
+    stop = False
+
+    for key, meta in list(routes.items())[:MAX_CALENDARS]:
+        if stop or time.time() > deadline:
+            break
+        old = calendars.get(key) if isinstance(calendars.get(key), dict) else {}
+        old_days = {}
+        for day in old.get("days") or []:
+            if isinstance(day, dict) and day.get("depart"):
+                old_days[day["depart"]] = day
+
+        deal_by_date = {}
+        for deal in deals or []:
+            if (deal.get("origin") or "").upper() != meta["origin"]:
+                continue
+            if (deal.get("destination") or "").upper() != meta["destination"]:
+                continue
+            if deal.get("depart_date"):
+                deal_by_date[deal["depart_date"]] = deal
+
+        day_map = {}
+        offsets = list(range(CALENDAR_DAYS))
+        offsets.sort(
+            key=lambda off: (
+                old_days.get((today + timedelta(days=off)).isoformat(), {}) or {}
+            ).get("checked_at")
+            or ""
+        )
+
+        for offset in offsets:
+            dep = today + timedelta(days=offset)
+            ret = dep + timedelta(days=CALENDAR_NIGHTS)
+            dep_s = dep.isoformat()
+            ret_s = ret.isoformat()
+            old_day = old_days.get(dep_s)
+            live = None
+            if not stop and time.time() <= deadline:
+                try:
+                    live = google_live_search(
+                        meta["origin"],
+                        meta["destination"],
+                        dep,
+                        ret,
+                        CALENDAR_MAX_PRICE,
+                        seat="economy",
+                    )
+                    failures = 0
+                except Exception as exc:
+                    failures += 1
+                    print(
+                        f"[warn] календарь {meta['origin']}-{meta['destination']} {dep_s}: {exc}",
+                        flush=True,
+                    )
+                    if failures >= 4:
+                        stop = True
+            bad, reason = inconvenience(dep, ret, local_now)
+            weekend = dep.weekday() >= 4
+            entry = None
+            if live and live.get("price"):
+                entry = {
+                    "depart": dep_s,
+                    "return": ret_s,
+                    "price_usd": round(float(live["price"]), 2),
+                    "airline": ", ".join((live.get("airlines") or [])[:3]),
+                    "stops": live.get("stops"),
+                    "direct": bool(live.get("direct")),
+                    "booking_url": live.get("booking_url") or "",
+                    "checked_at": now.isoformat(),
+                    "inconvenient": bad,
+                    "inconvenient_reason": reason,
+                    "weekend": weekend,
+                }
+            elif isinstance(old_day, dict) and old_day.get("price_usd"):
+                entry = dict(old_day)
+                entry["return"] = ret_s
+                entry["inconvenient"] = bad
+                entry["inconvenient_reason"] = reason
+                entry["weekend"] = weekend
+            elif dep_s in deal_by_date:
+                deal = deal_by_date[dep_s]
+                entry = {
+                    "depart": dep_s,
+                    "return": ret_s,
+                    "price_usd": round(float(deal.get("price_usd") or 0), 2) or None,
+                    "airline": deal.get("airline") or "",
+                    "stops": deal.get("stops"),
+                    "direct": deal.get("direct"),
+                    "booking_url": deal.get("booking_url") or deal.get("url") or "",
+                    "checked_at": deal.get("price_checked_at") or now.isoformat(),
+                    "inconvenient": bad,
+                    "inconvenient_reason": reason,
+                    "weekend": weekend,
+                }
+            else:
+                entry = {
+                    "depart": dep_s,
+                    "return": ret_s,
+                    "price_usd": None,
+                    "airline": "",
+                    "stops": None,
+                    "direct": None,
+                    "booking_url": "",
+                    "checked_at": None,
+                    "inconvenient": bad,
+                    "inconvenient_reason": reason,
+                    "weekend": weekend,
+                }
+            day_map[dep_s] = entry
+
+        days = [day_map[(today + timedelta(days=offset)).isoformat()] for offset in range(CALENDAR_DAYS)]
+        filled = sum(1 for day in days if day.get("price_usd"))
+        calendars[key] = {
+            "key": key,
+            "origin": meta["origin"],
+            "destination": meta["destination"],
+            "destination_city": meta["city"],
+            "destination_country": meta["country"],
+            "region": meta["region"],
+            "nights": CALENDAR_NIGHTS,
+            "updated_at": now.isoformat(),
+            "partial": stop or time.time() > deadline,
+            "days": days,
+        }
+        print(f"[info] календарь {key}: {filled}/{len(days)} дат", flush=True)
+
+    if len(calendars) > MAX_CALENDARS:
+        ordered = sorted(
+            calendars.items(),
+            key=lambda item: str((item[1] or {}).get("updated_at") or ""),
+            reverse=True,
+        )
+        calendars = dict(ordered[:MAX_CALENDARS])
+    return calendars
+
+
 # --------------------------------------------------------------------------
 # Отчёт и доставка
 # --------------------------------------------------------------------------
@@ -3189,6 +3359,7 @@ def load_state():
         "award_bonuses": [],
         "award_sources": [],
         "price_history": {},
+        "calendars": {},
         "hotel_seen": {},
         "hotel_history": {},
         "hotel_ts_cache": {},
@@ -3352,6 +3523,13 @@ def main():
             {"name": "Frequent Miler", "status": "error", "found": 0, "note": "ошибка скана"},
         ]
 
+    try:
+        calendars = scan_calendars(now, local_now, deals, state)
+        print(f"[info] календарей цен в состоянии: {len(calendars)}", flush=True)
+    except Exception as exc:
+        print(f"[warn] скан календаря цен упал: {exc}", flush=True)
+        calendars = state.get("calendars") if isinstance(state.get("calendars"), dict) else {}
+
     # Отчёт: только то, что проходит порог (mistake — вне порогов) и ещё не отправлялось
     # либо подешевело больше чем на 5%.
     seen = state.setdefault("seen", {})
@@ -3399,6 +3577,7 @@ def main():
     state["award_bonuses"] = award_bonuses
     state["award_sources"] = award_sources
     state["price_history"] = update_price_history(state.get("price_history"), deals, hotels, awards, now)
+    state["calendars"] = calendars
     state["thresholds"] = dict(DEFAULT_THRESHOLDS)
     state["report_updated_at"] = now.isoformat()
     state["manual_run"] = os.environ.get("FORCE_RUN") == "1"

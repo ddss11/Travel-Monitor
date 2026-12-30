@@ -238,6 +238,49 @@
   .history-line { color: var(--muted); font-size: 12px; margin-top: 10px; background: rgba(101, 200, 255, .05); border: 1px solid rgba(101, 200, 255, .14); border-radius: 10px; padding: 8px 10px; overflow-wrap: anywhere; }
   .saved-remove { appearance: none; background: transparent; border: 1px solid rgba(255, 122, 122, .35); color: #ffb9b9; border-radius: 9px; padding: 7px 11px; font-size: 12px; }
 
+  .calendar-btn { appearance: none; cursor: pointer; border: 1px solid rgba(101, 200, 255, .42); background: rgba(101, 200, 255, .08); color: #cfe4ff; border-radius: 10px; padding: 8px 11px; font-size: 12.5px; font-weight: 700; }
+  .calendar-screen { position: fixed; inset: 0; z-index: 100; background: var(--bg); }
+  .calendar-shell { max-width: 860px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 12px 0; background: linear-gradient(180deg, rgba(16, 25, 39, .98), rgba(8, 13, 21, .99)); }
+  .calendar-head { display: flex; align-items: flex-start; gap: 12px; padding: 14px 2px 10px; }
+  .calendar-title { min-width: 0; flex: 1; }
+  .calendar-title .eyebrow { margin-bottom: 4px; }
+  .calendar-title h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+  .calendar-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .calendar-monthbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px 10px; }
+  .calendar-monthbar strong { font-size: 15px; }
+  .calendar-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; color: var(--faint); font-size: 11px; padding: 0 2px 10px; }
+  .calendar-scale { display: inline-flex; align-items: center; gap: 6px; }
+  .calendar-scale-bar { display: inline-block; width: 70px; height: 8px; border-radius: 999px; background: linear-gradient(90deg, #2fb37a, #2a76b8); }
+  .calendar-marker { display: inline-flex; align-items: center; gap: 4px; }
+  .calendar-marker i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .calendar-marker.cheapest i { background: #37d99a; }
+  .calendar-marker.weekend i { background: #f7b955; }
+  .calendar-marker.inconvenient i { background: #ff7a7a; }
+  .calendar-grid-wrap { flex: 1; overflow-y: auto; padding: 0 0 10px; -webkit-overflow-scrolling: touch; }
+  .calendar-weekdays, .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+  .calendar-weekdays { margin-bottom: 5px; }
+  .calendar-weekday { text-align: center; color: var(--faint); font-size: 10.5px; font-weight: 700; text-transform: uppercase; }
+  .calendar-cell { position: relative; min-height: 68px; border-radius: 11px; border: 1px solid var(--border-soft); background: rgba(12, 21, 34, .55); color: var(--text); padding: 5px 4px; display: flex; flex-direction: column; justify-content: space-between; align-items: stretch; text-align: left; cursor: pointer; overflow: hidden; appearance: none; }
+  .calendar-cell.blank, .calendar-cell.off { border-color: transparent; background: transparent; cursor: default; }
+  .calendar-cell.empty { opacity: .55; cursor: default; }
+  .calendar-cell .daynum { font-size: 11px; font-weight: 750; color: var(--muted); }
+  .calendar-cell .dayprice { font-size: 12px; font-weight: 780; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .calendar-cell .daytags { display: flex; flex-wrap: wrap; gap: 3px; }
+  .calendar-cell .daytag { font-size: 8.5px; line-height: 1; padding: 2px 4px; border-radius: 999px; font-weight: 700; }
+  .calendar-cell .daytag.cheap { color: #0b2b20; background: #7ff0c0; }
+  .calendar-cell .daytag.weekend { color: #3d2a05; background: #f7b955; }
+  .calendar-cell .daytag.warn { color: #3a0f0f; background: #ff9c9c; }
+  .calendar-cell.selected { border-color: #fff; box-shadow: 0 0 0 2px rgba(101, 200, 255, .55); }
+  .calendar-cell.cheapest { border-color: rgba(55, 217, 154, .8); }
+  .calendar-empty { border: 1px dashed var(--border); border-radius: 14px; padding: 22px 14px; text-align: center; color: var(--muted); font-size: 13px; }
+  .calendar-note { color: var(--faint); font-size: 11.5px; padding: 8px 2px 6px; }
+  .calendar-day-panel { border-top: 1px solid var(--border); background: rgba(8, 13, 21, .94); padding: 12px 2px calc(12px + env(safe-area-inset-bottom)); }
+  .calendar-day-panel .selected-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .calendar-day-panel .selected-title { font-size: 15px; font-weight: 780; }
+  .calendar-day-panel .selected-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .calendar-day-panel .selected-price { font-size: 26px; font-weight: 800; letter-spacing: -.04em; white-space: nowrap; }
+  .calendar-day-panel .selected-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+
   @media (max-width: 560px) {
     .wrap { padding: 16px 12px 44px; }
     .hero-top { align-items: flex-start; }
@@ -251,6 +294,10 @@
     .badges { max-width: 64%; }
     .price { font-size: 28px; }
     .meta-grid, .hotel-stats, .saved-stats { grid-template-columns: 1fr; }
+    .calendar-shell { padding-left: 8px; padding-right: 8px; }
+    .calendar-cell { min-height: 62px; padding: 4px 3px; }
+    .calendar-cell .dayprice { font-size: 11px; }
+    .calendar-day-panel .selected-price { font-size: 22px; }
   }
 </style>
 </head>
@@ -379,6 +426,36 @@
   </footer>
 </div>
 
+<div class="calendar-screen hidden" id="calendarScreen" role="dialog" aria-modal="true" aria-label="Календарь цен">
+  <div class="calendar-shell">
+    <header class="calendar-head">
+      <button class="ghost" id="calendarBack" type="button">← Назад</button>
+      <div class="calendar-title">
+        <div class="eyebrow">КАЛЕНДАРЬ ЦЕН · 60 ДНЕЙ · 7 НОЧЕЙ</div>
+        <h2 id="calendarRoute">—</h2>
+        <div class="calendar-sub" id="calendarSub"></div>
+      </div>
+    </header>
+    <div class="calendar-monthbar">
+      <button class="ghost" id="calendarPrevMonth" type="button" aria-label="Предыдущий месяц">‹</button>
+      <strong id="calendarMonthLabel">—</strong>
+      <button class="ghost" id="calendarNextMonth" type="button" aria-label="Следующий месяц">›</button>
+    </div>
+    <div class="calendar-legend">
+      <span class="calendar-scale">Цена: <span class="calendar-scale-bar"></span> дешевле порога → дороже</span>
+      <span class="calendar-marker cheapest"><i></i>самый дешёвый день</span>
+      <span class="calendar-marker weekend"><i></i>вылет в выходной</span>
+      <span class="calendar-marker inconvenient"><i></i>неудобные даты</span>
+    </div>
+    <div class="calendar-grid-wrap">
+      <div class="calendar-weekdays" id="calendarWeekdays"></div>
+      <div class="calendar-grid" id="calendarGrid"></div>
+      <div class="calendar-note" id="calendarNote"></div>
+    </div>
+    <footer class="calendar-day-panel" id="calendarDayPanel"></footer>
+  </div>
+</div>
+
 <script>
 const GITHUB_RAW = "https://raw.githubusercontent.com/ddss11/Travel-Monitor/data/";
 const ACTIONS_URL = "https://github.com/ddss11/Travel-Monitor/actions/workflows/travel.yml";
@@ -429,11 +506,15 @@ const AWARD_PARTNERS_LINE = "United, Southwest, JetBlue, Aeroplan, Virgin Atlant
 const BALANCE_KEY = "chasePointsBalanceV1";
 const SAVED_KEY = "travelSavedV1";
 
-let state = { deals: [], sources: [], hotels: [], hotel_sources: [], awards: [], award_bonuses: [], award_sources: [], price_history: {}, last_run: null };
+let state = { deals: [], sources: [], hotels: [], hotel_sources: [], awards: [], award_bonuses: [], award_sources: [], price_history: {}, calendars: {}, last_run: null };
 let thresholds = loadThresholds();
 let originFilter = "ALL";
 let pointsBalance = loadBalance();
 let savedItems = loadSaved();
+let calendarRoute = null;
+let calendarMonths = [];
+let calendarMonthIndex = 0;
+let calendarSelectedDate = null;
 
 const dealsEl = document.getElementById("deals");
 const countEl = document.getElementById("dealCount");
@@ -451,6 +532,17 @@ const hotelSourcesEl = document.getElementById("hotelSources");
 const awardSourcesEl = document.getElementById("awardSources");
 const statusDot = document.getElementById("statusDot");
 const statusText = document.getElementById("statusText");
+const calendarScreenEl = document.getElementById("calendarScreen");
+const calendarBackEl = document.getElementById("calendarBack");
+const calendarRouteEl = document.getElementById("calendarRoute");
+const calendarSubEl = document.getElementById("calendarSub");
+const calendarMonthLabelEl = document.getElementById("calendarMonthLabel");
+const calendarPrevEl = document.getElementById("calendarPrevMonth");
+const calendarNextEl = document.getElementById("calendarNextMonth");
+const calendarWeekdaysEl = document.getElementById("calendarWeekdays");
+const calendarGridEl = document.getElementById("calendarGrid");
+const calendarNoteEl = document.getElementById("calendarNote");
+const calendarDayPanelEl = document.getElementById("calendarDayPanel");
 
 function esc(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
@@ -872,6 +964,270 @@ function renderSaved() {
   }).join("");
 }
 
+function calendarDataKey(origin, destination) {
+  return String(origin || "").toUpperCase() + "|" + String(destination || "").toUpperCase();
+}
+
+function calendarTodayIso() {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/New_York",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(new Date());
+  } catch (err) {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function calendarAddDays(iso, days) {
+  const date = new Date(String(iso).slice(0, 10) + "T12:00:00Z");
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function calendarMonthLabel(monthKey) {
+  try {
+    const date = new Date(String(monthKey) + "-01T12:00:00Z");
+    const text = new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "UTC",
+      month: "long",
+      year: "numeric"
+    }).format(date);
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  } catch (err) {
+    return monthKey;
+  }
+}
+
+function calendarBuildMonths() {
+  const start = calendarTodayIso();
+  const months = [];
+  for (let i = 0; i < 60; i += 1) {
+    const key = calendarAddDays(start, i).slice(0, 7);
+    if (months.indexOf(key) === -1) months.push(key);
+  }
+  return months;
+}
+
+function googleFlightsSearchUrl(origin, destination, dep, ret) {
+  const query = "Flights from " + origin + " to " + destination + " on " + dep + " through " + ret;
+  return "https://www.google.com/travel/flights?q=" + encodeURIComponent(query);
+}
+
+function findDealForRoute(origin, destination) {
+  return (Array.isArray(state.deals) ? state.deals : []).find((deal) => (
+    deal &&
+    String(deal.origin || "").toUpperCase() === origin &&
+    String(deal.destination || "").toUpperCase() === destination
+  )) || null;
+}
+
+function openCalendar(origin, destination) {
+  const o = String(origin || "").toUpperCase();
+  const d = String(destination || "").toUpperCase();
+  if (!o || !d) return;
+  const deal = findDealForRoute(o, d);
+  const key = calendarDataKey(o, d);
+  const cal = state.calendars && typeof state.calendars === "object" ? state.calendars[key] : null;
+  calendarRoute = {
+    origin: o,
+    destination: d,
+    city: (deal && deal.destination_city) || (cal && cal.destination_city) || d,
+    country: (deal && deal.destination_country) || (cal && cal.destination_country) || "",
+    region: (deal && deal.region) || (cal && cal.region) || "us",
+    nights: Number(cal && cal.nights) || 7
+  };
+  calendarMonths = calendarBuildMonths();
+  calendarSelectedDate = null;
+  calendarMonthIndex = 0;
+  const dealDate = deal && deal.depart_date ? String(deal.depart_date).slice(0, 7) : "";
+  const dealIndex = dealDate ? calendarMonths.indexOf(dealDate) : -1;
+  if (dealIndex >= 0) calendarMonthIndex = dealIndex;
+  calendarScreenEl.classList.remove("hidden");
+  renderCalendarScreen();
+}
+
+function closeCalendar() {
+  calendarScreenEl.classList.add("hidden");
+  calendarRoute = null;
+  calendarSelectedDate = null;
+}
+
+function renderCalendarDayPanel(dayByDate) {
+  if (!calendarRoute) return;
+  if (!calendarSelectedDate) {
+    calendarDayPanelEl.innerHTML =
+      '<div class="selected-title">Выберите день</div>' +
+      '<div class="selected-sub">В этом месяце пока нет цен — переключите месяц или обновите проверку.</div>';
+    return;
+  }
+  const day = dayByDate[calendarSelectedDate];
+  if (!day || !Number(day.price_usd)) {
+    calendarDayPanelEl.innerHTML =
+      '<div class="selected-title">' + esc(formatDate(calendarSelectedDate)) + '</div>' +
+      '<div class="selected-sub">Цены на этот день пока нет.</div>';
+    return;
+  }
+  const price = Number(day.price_usd);
+  const threshold = Number(thresholds[calendarRoute.region]);
+  const limit = Number.isFinite(threshold) && threshold > 0 ? threshold : (DEFAULT_THRESHOLDS[calendarRoute.region] || 500);
+  const airline = day.airline || "Авиакомпания не указана";
+  const stops = day.stops === 0
+    ? "прямой"
+    : (day.stops == null ? "пересадки уточнить" : "с пересадкой: " + day.stops);
+  const url = day.booking_url || googleFlightsSearchUrl(calendarRoute.origin, calendarRoute.destination, day.depart, day.return);
+  const badges = [
+    '<span class="badge origin">' + esc(calendarRoute.origin + " → " + calendarRoute.destination) + '</span>'
+  ];
+  if (price <= limit) badges.push('<span class="badge saved-drop">Дешевле порога ' + esc(formatMoney(limit)) + '</span>');
+  if (day.weekend) badges.push('<span class="badge bonus">Вылет в выходной</span>');
+  if (day.inconvenient) badges.push('<span class="badge warn">Неудобные даты</span>');
+  calendarDayPanelEl.innerHTML =
+    '<div class="selected-head">' +
+      '<div>' +
+        '<div class="selected-title">' + esc(formatDate(day.depart)) + ' – ' + esc(formatDate(day.return)) + '</div>' +
+        '<div class="selected-sub">' + esc(airline) + ' · ' + esc(stops) + ' · ' + esc(calendarRoute.nights) + ' ' + esc(plural(calendarRoute.nights, "ночь", "ночи", "ночей")) + '</div>' +
+      '</div>' +
+      '<div class="selected-price">' + esc(formatMoney(price)) + '</div>' +
+    '</div>' +
+    (day.inconvenient && day.inconvenient_reason
+      ? '<div class="warn-line">' + esc(day.inconvenient_reason) + '</div>'
+      : "") +
+    '<div class="selected-sub">' +
+      (day.checked_at ? 'Цена проверена: ' + esc(formatLocal(day.checked_at)) + ' (NY)' : 'Цена из сохранённой истории') +
+    '</div>' +
+    '<div class="selected-actions">' +
+      '<a class="btn-link" href="' + safeUrl(url) + '" target="_blank" rel="noopener">Открыть бронирование ↗</a>' +
+      badges.join("") +
+    '</div>';
+}
+
+function renderCalendarScreen() {
+  if (!calendarRoute) return;
+  const origin = calendarRoute.origin;
+  const destination = calendarRoute.destination;
+  const key = calendarDataKey(origin, destination);
+  const cal = state.calendars && typeof state.calendars === "object" ? state.calendars[key] : null;
+  const city = calendarRoute.city || destination;
+  const country = calendarRoute.country || "";
+  calendarRouteEl.textContent = origin + " → " + destination;
+  calendarSubEl.textContent = city + (country && country !== city ? ", " + country : "") +
+    " · " + regionLabel(calendarRoute.region) + " · туда-обратно, " + calendarRoute.nights + " " +
+    plural(calendarRoute.nights, "ночь", "ночи", "ночей");
+
+  if (!calendarMonths.length) calendarMonths = calendarBuildMonths();
+  if (calendarMonthIndex < 0) calendarMonthIndex = 0;
+  if (calendarMonthIndex >= calendarMonths.length) calendarMonthIndex = calendarMonths.length - 1;
+  const monthKey = calendarMonths[calendarMonthIndex] || calendarTodayIso().slice(0, 7);
+  calendarMonthLabelEl.textContent = calendarMonthLabel(monthKey);
+  calendarPrevEl.disabled = calendarMonthIndex <= 0;
+  calendarNextEl.disabled = calendarMonthIndex >= calendarMonths.length - 1;
+  calendarPrevEl.style.opacity = calendarPrevEl.disabled ? ".35" : "1";
+  calendarNextEl.style.opacity = calendarNextEl.disabled ? ".35" : "1";
+
+  const today = calendarTodayIso();
+  const endDate = calendarAddDays(today, 59);
+  const dayByDate = {};
+  const days = cal && Array.isArray(cal.days) ? cal.days : [];
+  days.forEach((day) => {
+    if (day && day.depart) dayByDate[day.depart] = day;
+  });
+  const prices = days.map((day) => Number(day && day.price_usd)).filter((value) => Number.isFinite(value) && value > 0);
+  const minPrice = prices.length ? Math.min.apply(null, prices) : null;
+  const maxPrice = prices.length ? Math.max.apply(null, prices) : null;
+  const threshold = Number(thresholds[calendarRoute.region]);
+  const limit = Number.isFinite(threshold) && threshold > 0 ? threshold : (DEFAULT_THRESHOLDS[calendarRoute.region] || 500);
+
+  const [yearStr, monthStr] = monthKey.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const firstWeekday = (new Date(Date.UTC(year, month - 1, 1, 12)).getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(year, month, 0, 12)).getUTCDate();
+  const monthPrefix = monthKey + "-";
+
+  const monthPrices = [];
+  for (let dayNum = 1; dayNum <= daysInMonth; dayNum += 1) {
+    const iso = monthPrefix + String(dayNum).padStart(2, "0");
+    if (iso < today || iso > endDate) continue;
+    const day = dayByDate[iso];
+    if (day && Number(day.price_usd) > 0) monthPrices.push({ iso, price: Number(day.price_usd) });
+  }
+  if (!calendarSelectedDate || !calendarSelectedDate.startsWith(monthPrefix)) {
+    if (monthPrices.length) {
+      monthPrices.sort((a, b) => a.price - b.price || a.iso.localeCompare(b.iso));
+      calendarSelectedDate = monthPrices[0].iso;
+    } else {
+      calendarSelectedDate = null;
+    }
+  }
+
+  const weekdayNames = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+  calendarWeekdaysEl.innerHTML = weekdayNames.map((name) => '<div class="calendar-weekday">' + esc(name) + '</div>').join("");
+  const cells = [];
+  for (let i = 0; i < firstWeekday; i += 1) {
+    cells.push('<div class="calendar-cell blank" aria-hidden="true"></div>');
+  }
+  for (let dayNum = 1; dayNum <= daysInMonth; dayNum += 1) {
+    const iso = monthPrefix + String(dayNum).padStart(2, "0");
+    if (iso < today || iso > endDate) {
+      cells.push('<div class="calendar-cell off"><span class="daynum">' + esc(dayNum) + '</span></div>');
+      continue;
+    }
+    const day = dayByDate[iso];
+    const price = day ? Number(day.price_usd) : NaN;
+    const hasPrice = Number.isFinite(price) && price > 0;
+    if (!hasPrice) {
+      cells.push(
+        '<button class="calendar-cell empty" type="button" disabled aria-label="' + esc(formatDate(iso) + " — нет цены") + '">' +
+          '<span class="daynum">' + esc(dayNum) + '</span>' +
+          '<span class="dayprice" style="color:var(--faint)">—</span>' +
+        '</button>'
+      );
+      continue;
+    }
+    const cap = Math.max(limit * 1.4, maxPrice || limit, limit + 100);
+    const t = Math.max(0, Math.min(1, (price - limit) / Math.max(1, cap - limit)));
+    const hue = 145 + (215 - 145) * t;
+    const isCheapest = minPrice != null && price <= minPrice + 0.01;
+    const classes = ["calendar-cell"];
+    if (isCheapest) classes.push("cheapest");
+    if (calendarSelectedDate === iso) classes.push("selected");
+    const tags = [];
+    if (isCheapest) tags.push('<span class="daytag cheap">мин.</span>');
+    if (day.weekend) tags.push('<span class="daytag weekend">вых.</span>');
+    if (day.inconvenient) tags.push('<span class="daytag warn">!</span>');
+    cells.push(
+      '<button class="' + classes.join(" ") + '" type="button" data-calendar-date="' + esc(iso) + '" ' +
+        'style="background:hsla(' + hue.toFixed(0) + ',62%,34%,.45);border-color:hsla(' + hue.toFixed(0) + ',72%,55%,.55);" ' +
+        'aria-label="' + esc(formatDate(iso) + " — " + formatMoney(price)) + '">' +
+        '<span class="daynum">' + esc(dayNum) + '</span>' +
+        '<span class="dayprice">' + esc(formatMoney(price)) + '</span>' +
+        '<span class="daytags">' + tags.join("") + '</span>' +
+      '</button>'
+    );
+  }
+  const remainder = (firstWeekday + daysInMonth) % 7;
+  if (remainder) {
+    for (let i = remainder; i < 7; i += 1) cells.push('<div class="calendar-cell blank" aria-hidden="true"></div>');
+  }
+  calendarGridEl.innerHTML = cells.join("");
+
+  if (cal) {
+    calendarNoteEl.textContent =
+      "Цены Google Flights проверены: " + formatLocal(cal.updated_at) + " (NY) · " +
+      prices.length + " из " + (days.length || 60) + " дней с ценой" +
+      (cal.partial ? " · часть дат ещё не проверена" : "") +
+      " · туда-обратно, " + (Number(cal.nights) || 7) + " " + plural(Number(cal.nights) || 7, "ночь", "ночи", "ночей");
+  } else {
+    calendarNoteEl.textContent =
+      "Для этого направления календарь ещё не рассчитан. Цены появятся после ближайшей проверки Google Flights — нажмите «Проверить сейчас».";
+  }
+
+  renderCalendarDayPanel(dayByDate);
+}
+
 async function getText(path) {
   const sources = [
     GITHUB_RAW + path + "?t=" + Date.now(),
@@ -1045,6 +1401,8 @@ function renderDeals() {
             (sourceUrl && sourceUrl !== booking
               ? '<a class="ghost-link" href="' + safeUrl(sourceUrl) + '" target="_blank" rel="noopener">Источник ↗</a>'
               : "") +
+            '<button class="calendar-btn" type="button" data-calendar-origin="' + esc(deal.origin || "") +
+              '" data-calendar-destination="' + esc(deal.destination || "") + '">Календарь цен</button>' +
             savedButtonHtml("flight", savedKey) +
           '</div>' +
         '</div>' +
@@ -1402,6 +1760,9 @@ function renderAll() {
   renderSources();
   renderHotelSources();
   renderAwardSources();
+  if (calendarRoute && calendarScreenEl && !calendarScreenEl.classList.contains("hidden")) {
+    renderCalendarScreen();
+  }
 }
 
 function syncThresholdInputs() {
@@ -1433,12 +1794,13 @@ async function loadData() {
       award_bonuses: Array.isArray(parsed.award_bonuses) ? parsed.award_bonuses : [],
       award_sources: Array.isArray(parsed.award_sources) ? parsed.award_sources : [],
       price_history: parsed.price_history && typeof parsed.price_history === "object" ? parsed.price_history : {},
+      calendars: parsed.calendars && typeof parsed.calendars === "object" ? parsed.calendars : {},
       last_run: parsed.last_run || null
     };
   } else {
     state = {
       deals: [], sources: [], hotels: [], hotel_sources: [], awards: [],
-      award_bonuses: [], award_sources: [], price_history: {}, last_run: null
+      award_bonuses: [], award_sources: [], price_history: {}, calendars: {}, last_run: null
     };
   }
   renderAll();
@@ -1476,6 +1838,11 @@ if (chasePointsInput) {
 document.addEventListener("click", (event) => {
   const target = event.target;
   if (!target || !target.closest) return;
+  const calendarButton = target.closest("[data-calendar-origin]");
+  if (calendarButton) {
+    openCalendar(calendarButton.dataset.calendarOrigin, calendarButton.dataset.calendarDestination);
+    return;
+  }
   const saveButton = target.closest("[data-save-kind]");
   if (saveButton) {
     toggleSaved(saveButton.dataset.saveKind, saveButton.dataset.saveKey);
@@ -1492,6 +1859,37 @@ document.addEventListener("click", (event) => {
     renderSaved();
   }
 });
+
+if (calendarBackEl) {
+  calendarBackEl.addEventListener("click", closeCalendar);
+}
+if (calendarPrevEl) {
+  calendarPrevEl.addEventListener("click", () => {
+    if (calendarMonthIndex > 0) {
+      calendarMonthIndex -= 1;
+      calendarSelectedDate = null;
+      renderCalendarScreen();
+    }
+  });
+}
+if (calendarNextEl) {
+  calendarNextEl.addEventListener("click", () => {
+    if (calendarMonthIndex < calendarMonths.length - 1) {
+      calendarMonthIndex += 1;
+      calendarSelectedDate = null;
+      renderCalendarScreen();
+    }
+  });
+}
+if (calendarGridEl) {
+  calendarGridEl.addEventListener("click", (event) => {
+    const target = event.target;
+    const cell = target && target.closest ? target.closest("[data-calendar-date]") : null;
+    if (!cell) return;
+    calendarSelectedDate = cell.dataset.calendarDate;
+    renderCalendarScreen();
+  });
+}
 
 document.addEventListener("input", (event) => {
   const target = event.target;
