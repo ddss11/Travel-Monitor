@@ -14,6 +14,7 @@
 import base64
 import gzip
 import html
+import http.cookiejar
 import json
 import os
 import re
@@ -71,7 +72,7 @@ MAX_PRICE_HISTORY_KEYS = 400
 CALENDAR_DAYS = 60
 CALENDAR_NIGHTS = 7
 CALENDAR_MAX_PRICE = 6000
-CALENDAR_TIME_BUDGET = 300
+CALENDAR_TIME_BUDGET = 900
 MAX_CALENDARS = 8
 
 MIN_HOTEL_DISCOUNT_PCT = 20
@@ -1224,6 +1225,17 @@ def _google_flights_page_url(query):
     return url
 
 
+GOOGLE_OPENER = None
+
+
+def google_opener():
+    global GOOGLE_OPENER
+    if GOOGLE_OPENER is None:
+        jar = http.cookiejar.CookieJar()
+        GOOGLE_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    return GOOGLE_OPENER
+
+
 def fetch_google_flights_page(query):
     url = _google_flights_page_url(query)
     try:
@@ -1235,7 +1247,7 @@ def fetch_google_flights_page(query):
                 "Accept-Encoding": "gzip",
             },
         )
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with google_opener().open(req, timeout=45) as resp:
             raw = resp.read()
             encoding = (resp.headers.get("Content-Encoding") or "").lower()
             if "gzip" in encoding:
@@ -1404,6 +1416,18 @@ class _GFCDP:
                 self.reqs.setdefault("GetCalendarGraph", []).append(
                     {"id": params.get("requestId"), "done": False}
                 )
+            elif "batchexecute" in url or "GetShoppingResults" in url:
+                rpc = ""
+                if "rpcids=" in url:
+                    rpc = url.split("rpcids=", 1)[1].split("&", 1)[0][:60]
+                self.logs.append(f"REQ {rpc or url.split('?')[0][-60:]}")
+                self.logs = self.logs[-8:]
+        elif method == "Network.responseReceived":
+            url = urllib.parse.unquote((params.get("response") or {}).get("url") or "")
+            if "batchexecute" in url or "GetShoppingResults" in url:
+                status = (params.get("response") or {}).get("status")
+                self.logs.append(f"RESP {status} {url.split('?')[0][-50:]}")
+                self.logs = self.logs[-8:]
         elif method == "Network.loadingFinished":
             rid = params.get("requestId")
             for items in self.reqs.values():
@@ -1779,7 +1803,7 @@ def calendar_graph_prices(session, origin, destination, dep_date, ret_date):
         "curr": "USD",
         "gl": "US",
     }
-    url = "https://www.google.com/travel/flights?" + urllib.parse.urlencode(params)
+    url = "https://www.google.com/travel/flights/search?" + urllib.parse.urlencode(params)
     return session.calendar_graph(url)
 
 
@@ -3657,6 +3681,7 @@ def scan_calendars(now, local_now, deals, state):
                         graph_price = float(value)
                 live = None
                 if use_live_pages and not stop and time.time() <= deadline:
+                    time.sleep(1.8)
                     try:
                         live = google_live_search(
                             meta["origin"],
