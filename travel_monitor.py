@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -1273,15 +1274,8 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         currency="USD",
         max_price=int(max_price),
     )
-    html_text = ""
-    parsed = None
-    for attempt in range(3):
-        if attempt:
-            time.sleep(1.5 * attempt)
-        html_text = fetch_google_flights_page(query)
-        parsed = parse_google_flights_html(html_text)
-        if parsed:
-            break
+    html_text = fetch_google_flights_page(query)
+    parsed = parse_google_flights_html(html_text)
     if not parsed:
         GOOGLE_CACHE[key] = None
         return None
@@ -1515,6 +1509,7 @@ class GFCalendarBrowser:
             "--disable-gpu",
             "--no-sandbox",
             "--disable-dev-shm-usage",
+            "--disable-blink-features=AutomationControlled",
             "--window-size=1400,950",
             "--lang=en-US",
             "about:blank",
@@ -1527,7 +1522,10 @@ class GFCalendarBrowser:
                 args.insert(1, "--headless=new")
         try:
             self.proc = subprocess.Popen(
-                args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                args,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
         except OSError as exc:
             self.close()
@@ -1570,11 +1568,17 @@ class GFCalendarBrowser:
         self.cdp = None
         if self.proc is not None:
             try:
-                self.proc.terminate()
-                self.proc.wait(timeout=3)
+                os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
             except Exception:
                 try:
-                    self.proc.kill()
+                    self.proc.terminate()
+                except Exception:
+                    pass
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                try:
+                    os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
                 except Exception:
                     pass
             self.proc = None
@@ -1634,19 +1638,31 @@ class GFCalendarBrowser:
         if res.get("errorText"):
             raise RuntimeError(f"навигация: {res['errorText']}")
         ready = """(() => {
-          const b = [...document.querySelectorAll("button")]
-            .find(e => /price graph/i.test(e.innerText || ""));
+          const label = (e) => ((e.innerText || "") + " " + (e.getAttribute("aria-label") || "")).toLowerCase();
+          const b = [...document.querySelectorAll("button")].find(e => label(e).includes("price graph"));
           const t = (document.body && document.body.innerText) || "";
           return !!(b && /Top flights|Search results|results returned/i.test(t));
         })()"""
         if not self._wait_js(ready, 30):
-            raise RuntimeError("результаты на странице не появились")
+            info = ""
+            try:
+                info = self._eval("""(() => {
+                  const t = (document.body && document.body.innerText) || "";
+                  const bs = [...document.querySelectorAll("button")].slice(0, 40)
+                    .map(e => (e.innerText || e.getAttribute("aria-label") || "").trim())
+                    .filter(Boolean);
+                  return (document.title || "") + " @ " + location.href + " :: " + t.slice(0, 260) +
+                    " :: BUTTONS " + bs.join(" | ").slice(0, 400);
+                })()""", timeout=8)
+            except Exception as exc:
+                info = f"eval error {exc}"
+            raise RuntimeError(f"результаты на странице не появились: {info}")
         body = None
         for _ in range(3):
             try:
                 self._eval("""(() => {
-                  const b = [...document.querySelectorAll("button")]
-                    .find(e => /price graph/i.test(e.innerText || ""));
+                  const label = (e) => ((e.innerText || "") + " " + (e.getAttribute("aria-label") || "")).toLowerCase();
+                  const b = [...document.querySelectorAll("button")].find(e => label(e).includes("price graph"));
                   if (b) b.click();
                   return !!b;
                 })()""")
