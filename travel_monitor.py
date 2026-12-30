@@ -17,6 +17,11 @@ import html
 import json
 import os
 import re
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -1127,20 +1132,8 @@ def fast_flights_available():
         return False
 
 
-GOOGLE_PARSE_DEBUG = 5
-
-
-def _gf_debug(message):
-    global GOOGLE_PARSE_DEBUG
-    if GOOGLE_PARSE_DEBUG <= 0:
-        return
-    GOOGLE_PARSE_DEBUG -= 1
-    print(f"[debug] GF: {message}", flush=True)
-
-
 def _google_flights_json(html_text):
     if not html_text:
-        _gf_debug("empty html")
         return None
     match = re.search(r'<script[^>]*class="[^"]*ds:1[^"]*"[^>]*>([\s\S]*?)</script>', html_text, re.I)
     js = match.group(1) if match else ""
@@ -1151,25 +1144,15 @@ def _google_flights_json(html_text):
         if idx >= 0:
             js = html_text[idx : idx + 200000]
     if not js:
-        has_class = 'class="ds:1"' in html_text
-        has_key = "key: 'ds:1'" in html_text
-        _gf_debug(f"script not found len={len(html_text)} has_class={has_class} has_key={has_key}")
         return None
     data_idx = js.find("data:")
     if data_idx < 0:
-        _gf_debug(f"no data: in script len={len(js)}")
         return None
     text = js[data_idx + 5 :].lstrip()
     try:
         payload, _ = json.JSONDecoder().raw_decode(text)
-    except Exception as exc:
-        _gf_debug(f"json error {exc} head={text[:120]!r}")
+    except Exception:
         return None
-    if isinstance(payload, list) and len(payload) < 5:
-        _gf_debug(
-            f"short payload len={len(payload)} html_len={len(html_text)} js_len={len(js)} "
-            f"js_head={js[:140]!r} text_head={text[:140]!r}"
-        )
     return payload
 
 
@@ -1195,7 +1178,6 @@ def _extract_numeric_price(value):
 def parse_google_flights_html(html_text):
     payload = _google_flights_json(html_text)
     if not isinstance(payload, list):
-        _gf_debug(f"payload type={type(payload).__name__}")
         return None
     entries = []
     for index in (2, 3):
@@ -1205,11 +1187,6 @@ def parse_google_flights_html(html_text):
         if isinstance(block, list) and block and isinstance(block[0], list):
             entries.extend(block[0])
     if not entries:
-        shapes = []
-        for index in (2, 3):
-            block = payload[index] if len(payload) > index else None
-            shapes.append(f"p{index}=" + (f"list({len(block)})" if isinstance(block, list) else type(block).__name__))
-        _gf_debug(f"no entries payload_len={len(payload)} {' '.join(shapes)}")
         return None
     best = None
     for entry in entries:
@@ -1296,8 +1273,15 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         currency="USD",
         max_price=int(max_price),
     )
-    html_text = fetch_google_flights_page(query)
-    parsed = parse_google_flights_html(html_text)
+    html_text = ""
+    parsed = None
+    for attempt in range(3):
+        if attempt:
+            time.sleep(1.5 * attempt)
+        html_text = fetch_google_flights_page(query)
+        parsed = parse_google_flights_html(html_text)
+        if parsed:
+            break
     if not parsed:
         GOOGLE_CACHE[key] = None
         return None
@@ -1310,6 +1294,436 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
     }
     GOOGLE_CACHE[key] = live
     return live
+
+
+# --------------------------------------------------------------------------
+# График цен Google Flights через подписанный GetCalendarGraph (Chrome + CDP)
+# --------------------------------------------------------------------------
+# Обычные страницы Google Flights при частых запросах отвечают ошибкой
+# (ErrorResponse) и дают цены лишь на отдельные даты. Страница поиска умеет
+# сама запрашивать подписанный RPC GetCalendarGraph — один запрос отдаёт
+# цены сразу на ~60 дней. Подпись делает JS страницы, поэтому открываем
+# страницу в Chrome и читаем ответ RPC через DevTools Protocol.
+
+GF_BROWSER_ENV = "GF_BROWSER"
+
+
+class _GFWebSocket:
+    def __init__(self, host, port, path, timeout=15):
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        self.sock.sendall(req.encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise IOError("ws: соединение закрыто")
+            buf += chunk
+        head, self.buf = buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise IOError("ws: рукопожатие отклонено")
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise IOError("ws: соединение закрыто")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _send_frame(self, opcode, data):
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        hdr = bytearray([0x80 | opcode])
+        n = len(data)
+        if n < 126:
+            hdr.append(0x80 | n)
+        elif n < 65536:
+            hdr.append(0x80 | 126)
+            hdr += struct.pack(">H", n)
+        else:
+            hdr.append(0x80 | 127)
+            hdr += struct.pack(">Q", n)
+        mask = os.urandom(4)
+        hdr += mask
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        self.sock.sendall(bytes(hdr) + masked)
+
+    def send(self, text):
+        self._send_frame(0x1, text)
+
+    def recv(self):
+        parts = []
+        while True:
+            b1, b2 = self._read(2)
+            fin = b1 & 0x80
+            opcode = b1 & 0x0F
+            masked = b2 & 0x80
+            ln = b2 & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._read(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._read(8))[0]
+            mask = self._read(4) if masked else None
+            payload = self._read(ln)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if opcode == 0x9:
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0x8:
+                raise IOError("ws: закрыто другой стороной")
+            if opcode == 0xA:
+                continue
+            parts.append(payload)
+            if fin or opcode == 0x1:
+                return b"".join(parts).decode("utf-8", "replace")
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class _GFCDP:
+    """Сессия CDP одной вкладки: ловит запросы и ответы GetCalendarGraph."""
+
+    def __init__(self, ws_url):
+        u = urllib.parse.urlparse(ws_url)
+        path = u.path + (("?" + u.query) if u.query else "")
+        self.ws = _GFWebSocket(u.hostname, u.port, path)
+        self._id = 0
+        self.reqs = {}
+
+    def _on_event(self, method, params):
+        if method == "Network.requestWillBeSent":
+            url = urllib.parse.unquote((params.get("request") or {}).get("url") or "")
+            if "GetCalendarGraph" in url:
+                self.reqs.setdefault("GetCalendarGraph", []).append(
+                    {"id": params.get("requestId"), "done": False}
+                )
+        elif method == "Network.loadingFinished":
+            rid = params.get("requestId")
+            for items in self.reqs.values():
+                for item in items:
+                    if item["id"] == rid:
+                        item["done"] = True
+
+    def call(self, method, params=None, timeout=30):
+        self._id += 1
+        mid = self._id
+        self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        deadline = time.monotonic() + timeout
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError(method)
+            self.ws.sock.settimeout(max(0.05, rem))
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                return msg.get("result") or {}
+            if "method" in msg:
+                self._on_event(msg["method"], msg.get("params") or {})
+
+    def close(self):
+        self.ws.close()
+
+
+def _gf_wrb_payload(body):
+    for line in (body or "").splitlines():
+        line = line.strip()
+        if not line.startswith("[["):
+            continue
+        try:
+            rows = json.loads(line)
+        except ValueError:
+            continue
+        for row in rows:
+            if not (isinstance(row, list) and len(row) >= 3 and row[0] == "wrb.fr"):
+                continue
+            if isinstance(row[1], str) and row[1] != "GetCalendarGraph":
+                continue
+            if row[2] is None:
+                status = row[5] if len(row) > 5 else None
+                raise RuntimeError(f"ошибка RPC Google: {status}")
+            return json.loads(row[2])
+    raise RuntimeError("в ответе нет wrb.fr")
+
+
+def gf_find_chrome():
+    cands = []
+    env = os.environ.get("CHROME_PATH")
+    if env:
+        cands.append(env)
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            cands.append(found)
+    cands += [
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ]
+    for path in cands:
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+class GFCalendarBrowser:
+    def __init__(self):
+        self.proc = None
+        self.cdp = None
+        self.profile = None
+
+    @staticmethod
+    def _free_port():
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+        finally:
+            s.close()
+
+    def ensure(self):
+        if self.cdp is not None and self.proc is not None and self.proc.poll() is None:
+            return
+        self.close()
+        chrome = gf_find_chrome()
+        if not chrome:
+            raise RuntimeError("Chrome не найден")
+        port = self._free_port()
+        self.profile = tempfile.mkdtemp(prefix="gf-chrome-")
+        args = [
+            chrome,
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={self.profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--window-size=1400,950",
+            "--lang=en-US",
+            "about:blank",
+        ]
+        if not os.environ.get("DISPLAY"):
+            xvfb = shutil.which("xvfb-run")
+            if xvfb:
+                args = [xvfb, "-a", "-s", "-screen 0 1400x950x24"] + args
+            else:
+                args.insert(1, "--headless=new")
+        try:
+            self.proc = subprocess.Popen(
+                args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except OSError as exc:
+            self.close()
+            raise RuntimeError(f"Chrome не запустился: {exc}")
+        page = None
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/json/list", timeout=2
+                ) as resp:
+                    tabs = json.loads(resp.read().decode("utf-8"))
+                page = next((t for t in tabs if t.get("type") == "page"), None)
+                if page:
+                    break
+            except Exception:
+                pass
+            if self.proc.poll() is not None:
+                code = self.proc.returncode
+                self.close()
+                raise RuntimeError(f"Chrome завершился (код {code})")
+            time.sleep(0.25)
+        if not page:
+            self.close()
+            raise RuntimeError("CDP Chrome не ответил")
+        try:
+            self.cdp = _GFCDP(page["webSocketDebuggerUrl"])
+            self.cdp.call("Network.enable", timeout=10)
+            self.cdp.call("Page.enable", timeout=10)
+        except Exception as exc:
+            self.close()
+            raise RuntimeError(f"CDP: {exc}")
+
+    def close(self):
+        try:
+            if self.cdp is not None:
+                self.cdp.close()
+        except Exception:
+            pass
+        self.cdp = None
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+        if self.profile:
+            shutil.rmtree(self.profile, ignore_errors=True)
+            self.profile = None
+
+    def _eval(self, expr, timeout=10):
+        res = self.cdp.call(
+            "Runtime.evaluate",
+            {"expression": expr, "returnByValue": True, "awaitPromise": True},
+            timeout=timeout,
+        )
+        if res.get("exceptionDetails"):
+            raise RuntimeError(f"JS: {res['exceptionDetails'].get('text')}")
+        return (res.get("result") or {}).get("value")
+
+    def _wait_js(self, expr, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                if self._eval(expr, timeout=8):
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.25)
+        return False
+
+    def _wait_rpc(self, name, since, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for item in self.cdp.reqs.get(name, [])[since:]:
+                if not item["done"]:
+                    continue
+                try:
+                    res = self.cdp.call(
+                        "Network.getResponseBody", {"requestId": item["id"]}, timeout=10
+                    )
+                except Exception:
+                    continue
+                body = res.get("body") or ""
+                if res.get("base64Encoded"):
+                    body = base64.b64decode(body).decode("utf-8", "replace")
+                if body:
+                    return body
+            time.sleep(0.2)
+            try:
+                self._eval("1", timeout=5)
+            except Exception:
+                pass
+        return None
+
+    def calendar_graph(self, page_url):
+        self.ensure()
+        since = len(self.cdp.reqs.get("GetCalendarGraph", []))
+        res = self.cdp.call("Page.navigate", {"url": page_url}, timeout=25)
+        if res.get("errorText"):
+            raise RuntimeError(f"навигация: {res['errorText']}")
+        ready = """(() => {
+          const b = [...document.querySelectorAll("button")]
+            .find(e => /price graph/i.test(e.innerText || ""));
+          const t = (document.body && document.body.innerText) || "";
+          return !!(b && /Top flights|Search results|results returned/i.test(t));
+        })()"""
+        if not self._wait_js(ready, 30):
+            raise RuntimeError("результаты на странице не появились")
+        body = None
+        for _ in range(3):
+            try:
+                self._eval("""(() => {
+                  const b = [...document.querySelectorAll("button")]
+                    .find(e => /price graph/i.test(e.innerText || ""));
+                  if (b) b.click();
+                  return !!b;
+                })()""")
+            except Exception:
+                pass
+            body = self._wait_rpc("GetCalendarGraph", since, 6)
+            if body:
+                break
+        if not body:
+            raise RuntimeError("нет ответа GetCalendarGraph")
+        payload = _gf_wrb_payload(body)
+        cal = payload[1] if isinstance(payload, list) and len(payload) > 1 else None
+        out = {}
+        for entry in cal or []:
+            if not (isinstance(entry, list) and len(entry) >= 3):
+                continue
+            day = entry[0]
+            if not (isinstance(day, str) and len(day) == 10):
+                continue
+            price = None
+            try:
+                price = entry[2][0][1]
+            except (IndexError, TypeError):
+                price = None
+            if isinstance(price, bool) or not isinstance(price, (int, float)):
+                price = _extract_numeric_price(entry[2])
+            if isinstance(price, (int, float)) and price > 0:
+                out[day] = float(price)
+        if not out:
+            raise RuntimeError("график цен пуст")
+        return out
+
+
+GF_BROWSER_SESSION = None
+
+
+def gf_browser_enabled():
+    return os.environ.get(GF_BROWSER_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def gf_browser_session():
+    global GF_BROWSER_SESSION
+    if not gf_browser_enabled():
+        return None
+    if GF_BROWSER_SESSION is None:
+        GF_BROWSER_SESSION = GFCalendarBrowser()
+    return GF_BROWSER_SESSION
+
+
+def close_gf_browser():
+    global GF_BROWSER_SESSION
+    if GF_BROWSER_SESSION is not None:
+        GF_BROWSER_SESSION.close()
+        GF_BROWSER_SESSION = None
+
+
+def calendar_graph_prices(session, origin, destination, dep_date, ret_date):
+    from fast_flights import FlightQuery, Passengers, create_query
+
+    query = create_query(
+        flights=[
+            FlightQuery(date=dep_date.isoformat(), from_airport=origin, to_airport=destination),
+            FlightQuery(date=ret_date.isoformat(), from_airport=destination, to_airport=origin),
+        ],
+        seat="economy",
+        trip="round-trip",
+        passengers=Passengers(adults=1),
+        language="en-US",
+        currency="USD",
+        max_price=CALENDAR_MAX_PRICE,
+    )
+    return session.calendar_graph(_google_flights_page_url(query))
 
 
 EXPLORE_DESTINATIONS = [
@@ -3115,129 +3529,219 @@ def scan_calendars(now, local_now, deals, state):
     deadline = time.time() + CALENDAR_TIME_BUDGET
     failures = 0
     stop = False
+    session = None
+    try:
+        session = gf_browser_session()
+        if session is not None:
+            try:
+                session.ensure()
+            except Exception as exc:
+                print(f"[warn] Chrome для графика цен: {exc}", flush=True)
+                session = None
+    except Exception as exc:
+        print(f"[warn] Chrome для графика цен: {exc}", flush=True)
+        session = None
 
-    for key, meta in list(routes.items())[:MAX_CALENDARS]:
-        if stop or time.time() > deadline:
-            break
-        old = calendars.get(key) if isinstance(calendars.get(key), dict) else {}
-        old_days = {}
-        for day in old.get("days") or []:
-            if isinstance(day, dict) and day.get("depart"):
-                old_days[day["depart"]] = day
+    try:
+        for key, meta in list(routes.items())[:MAX_CALENDARS]:
+            if stop or time.time() > deadline:
+                break
+            old = calendars.get(key) if isinstance(calendars.get(key), dict) else {}
+            old_days = {}
+            for day in old.get("days") or []:
+                if isinstance(day, dict) and day.get("depart"):
+                    old_days[day["depart"]] = day
 
-        deal_by_date = {}
-        for deal in deals or []:
-            if (deal.get("origin") or "").upper() != meta["origin"]:
-                continue
-            if (deal.get("destination") or "").upper() != meta["destination"]:
-                continue
-            if deal.get("depart_date"):
-                deal_by_date[deal["depart_date"]] = deal
+            deal_by_date = {}
+            for deal in deals or []:
+                if (deal.get("origin") or "").upper() != meta["origin"]:
+                    continue
+                if (deal.get("destination") or "").upper() != meta["destination"]:
+                    continue
+                if deal.get("depart_date"):
+                    deal_by_date[deal["depart_date"]] = deal
 
-        day_map = {}
-        offsets = list(range(CALENDAR_DAYS))
-        offsets.sort(
-            key=lambda off: (
-                old_days.get((today + timedelta(days=off)).isoformat(), {}) or {}
-            ).get("checked_at")
-            or ""
-        )
-
-        for offset in offsets:
-            dep = today + timedelta(days=offset)
-            ret = dep + timedelta(days=CALENDAR_NIGHTS)
-            dep_s = dep.isoformat()
-            ret_s = ret.isoformat()
-            old_day = old_days.get(dep_s)
-            live = None
-            if not stop and time.time() <= deadline:
+            graph = None
+            if session is not None and time.time() <= deadline:
                 try:
-                    live = google_live_search(
+                    graph = calendar_graph_prices(
+                        session,
                         meta["origin"],
                         meta["destination"],
-                        dep,
-                        ret,
-                        CALENDAR_MAX_PRICE,
-                        seat="economy",
+                        today,
+                        today + timedelta(days=CALENDAR_NIGHTS),
                     )
-                    failures = 0
+                    print(f"[info] график цен {key}: {len(graph)} дат", flush=True)
                 except Exception as exc:
-                    failures += 1
-                    print(
-                        f"[warn] календарь {meta['origin']}-{meta['destination']} {dep_s}: {exc}",
-                        flush=True,
-                    )
-                    if failures >= 4:
-                        stop = True
-            bad, reason = inconvenience(dep, ret, local_now)
-            weekend = dep.weekday() >= 4
-            entry = None
-            if live and live.get("price"):
-                entry = {
-                    "depart": dep_s,
-                    "return": ret_s,
-                    "price_usd": round(float(live["price"]), 2),
-                    "airline": ", ".join((live.get("airlines") or [])[:3]),
-                    "stops": live.get("stops"),
-                    "direct": bool(live.get("direct")),
-                    "booking_url": live.get("booking_url") or "",
-                    "checked_at": now.isoformat(),
-                    "inconvenient": bad,
-                    "inconvenient_reason": reason,
-                    "weekend": weekend,
-                }
-            elif isinstance(old_day, dict) and old_day.get("price_usd"):
-                entry = dict(old_day)
-                entry["return"] = ret_s
-                entry["inconvenient"] = bad
-                entry["inconvenient_reason"] = reason
-                entry["weekend"] = weekend
-            elif dep_s in deal_by_date:
-                deal = deal_by_date[dep_s]
-                entry = {
-                    "depart": dep_s,
-                    "return": ret_s,
-                    "price_usd": round(float(deal.get("price_usd") or 0), 2) or None,
-                    "airline": deal.get("airline") or "",
-                    "stops": deal.get("stops"),
-                    "direct": deal.get("direct"),
-                    "booking_url": deal.get("booking_url") or deal.get("url") or "",
-                    "checked_at": deal.get("price_checked_at") or now.isoformat(),
-                    "inconvenient": bad,
-                    "inconvenient_reason": reason,
-                    "weekend": weekend,
-                }
-            else:
-                entry = {
-                    "depart": dep_s,
-                    "return": ret_s,
-                    "price_usd": None,
-                    "airline": "",
-                    "stops": None,
-                    "direct": None,
-                    "booking_url": "",
-                    "checked_at": None,
-                    "inconvenient": bad,
-                    "inconvenient_reason": reason,
-                    "weekend": weekend,
-                }
-            day_map[dep_s] = entry
+                    print(f"[warn] график цен {key}: {exc}", flush=True)
+                    graph = None
+            use_live_pages = not graph
 
-        days = [day_map[(today + timedelta(days=offset)).isoformat()] for offset in range(CALENDAR_DAYS)]
-        filled = sum(1 for day in days if day.get("price_usd"))
-        calendars[key] = {
-            "key": key,
-            "origin": meta["origin"],
-            "destination": meta["destination"],
-            "destination_city": meta["city"],
-            "destination_country": meta["country"],
-            "region": meta["region"],
-            "nights": CALENDAR_NIGHTS,
-            "updated_at": now.isoformat(),
-            "partial": stop or time.time() > deadline,
-            "days": days,
-        }
-        print(f"[info] календарь {key}: {filled}/{len(days)} дат", flush=True)
+            day_map = {}
+            offsets = list(range(CALENDAR_DAYS))
+            offsets.sort(
+                key=lambda off: (
+                    old_days.get((today + timedelta(days=off)).isoformat(), {}) or {}
+                ).get("checked_at")
+                or ""
+            )
+
+            for offset in offsets:
+                dep = today + timedelta(days=offset)
+                ret = dep + timedelta(days=CALENDAR_NIGHTS)
+                dep_s = dep.isoformat()
+                ret_s = ret.isoformat()
+                old_day = old_days.get(dep_s)
+                deal = deal_by_date.get(dep_s)
+                graph_price = None
+                if graph:
+                    value = graph.get(dep_s)
+                    if isinstance(value, (int, float)) and value > 0:
+                        graph_price = float(value)
+                live = None
+                if use_live_pages and not stop and time.time() <= deadline:
+                    try:
+                        live = google_live_search(
+                            meta["origin"],
+                            meta["destination"],
+                            dep,
+                            ret,
+                            CALENDAR_MAX_PRICE,
+                            seat="economy",
+                        )
+                        failures = 0
+                    except Exception as exc:
+                        failures += 1
+                        print(
+                            f"[warn] календарь {meta['origin']}-{meta['destination']} {dep_s}: {exc}",
+                            flush=True,
+                        )
+                        if failures >= 4:
+                            stop = True
+                bad, reason = inconvenience(dep, ret, local_now)
+                weekend = dep.weekday() >= 4
+                if graph_price:
+                    fallback = old_day if isinstance(old_day, dict) else {}
+                    if not fallback and deal:
+                        fallback = {
+                            "airline": deal.get("airline") or "",
+                            "stops": deal.get("stops"),
+                            "direct": deal.get("direct"),
+                            "booking_url": deal.get("booking_url") or deal.get("url") or "",
+                        }
+                    entry = {
+                        "depart": dep_s,
+                        "return": ret_s,
+                        "price_usd": round(graph_price, 2),
+                        "airline": fallback.get("airline") or "",
+                        "stops": fallback.get("stops"),
+                        "direct": fallback.get("direct"),
+                        "booking_url": fallback.get("booking_url") or "",
+                        "checked_at": now.isoformat(),
+                        "inconvenient": bad,
+                        "inconvenient_reason": reason,
+                        "weekend": weekend,
+                    }
+                elif live and live.get("price"):
+                    entry = {
+                        "depart": dep_s,
+                        "return": ret_s,
+                        "price_usd": round(float(live["price"]), 2),
+                        "airline": ", ".join((live.get("airlines") or [])[:3]),
+                        "stops": live.get("stops"),
+                        "direct": bool(live.get("direct")),
+                        "booking_url": live.get("booking_url") or "",
+                        "checked_at": now.isoformat(),
+                        "inconvenient": bad,
+                        "inconvenient_reason": reason,
+                        "weekend": weekend,
+                    }
+                elif isinstance(old_day, dict) and old_day.get("price_usd"):
+                    entry = dict(old_day)
+                    entry["return"] = ret_s
+                    entry["inconvenient"] = bad
+                    entry["inconvenient_reason"] = reason
+                    entry["weekend"] = weekend
+                elif deal:
+                    entry = {
+                        "depart": dep_s,
+                        "return": ret_s,
+                        "price_usd": round(float(deal.get("price_usd") or 0), 2) or None,
+                        "airline": deal.get("airline") or "",
+                        "stops": deal.get("stops"),
+                        "direct": deal.get("direct"),
+                        "booking_url": deal.get("booking_url") or deal.get("url") or "",
+                        "checked_at": deal.get("price_checked_at") or now.isoformat(),
+                        "inconvenient": bad,
+                        "inconvenient_reason": reason,
+                        "weekend": weekend,
+                    }
+                else:
+                    entry = {
+                        "depart": dep_s,
+                        "return": ret_s,
+                        "price_usd": None,
+                        "airline": "",
+                        "stops": None,
+                        "direct": None,
+                        "booking_url": "",
+                        "checked_at": None,
+                        "inconvenient": bad,
+                        "inconvenient_reason": reason,
+                        "weekend": weekend,
+                    }
+                day_map[dep_s] = entry
+
+            days = [day_map[(today + timedelta(days=offset)).isoformat()] for offset in range(CALENDAR_DAYS)]
+            # Для самых дешёвых дней, известных только по графику, уточняем
+            # авиакомпанию и ссылку на бронирование на странице поиска.
+            if graph:
+                enrich = sorted(
+                    [
+                        day
+                        for day in days
+                        if day.get("price_usd") and not day.get("airline") and not day.get("booking_url")
+                    ],
+                    key=lambda day: float(day.get("price_usd") or 0),
+                )[:3]
+                for day in enrich:
+                    if time.time() > deadline:
+                        break
+                    try:
+                        dep_d = date.fromisoformat(day["depart"])
+                        ret_d = date.fromisoformat(day["return"])
+                        live = google_live_search(
+                            meta["origin"],
+                            meta["destination"],
+                            dep_d,
+                            ret_d,
+                            CALENDAR_MAX_PRICE,
+                            seat="economy",
+                        )
+                    except Exception:
+                        live = None
+                    if live and live.get("price"):
+                        day["airline"] = ", ".join((live.get("airlines") or [])[:3])
+                        day["stops"] = live.get("stops")
+                        day["direct"] = bool(live.get("direct"))
+                        day["booking_url"] = live.get("booking_url") or ""
+                        day["checked_at"] = now.isoformat()
+            filled = sum(1 for day in days if day.get("price_usd"))
+            calendars[key] = {
+                "key": key,
+                "origin": meta["origin"],
+                "destination": meta["destination"],
+                "destination_city": meta["city"],
+                "destination_country": meta["country"],
+                "region": meta["region"],
+                "nights": CALENDAR_NIGHTS,
+                "updated_at": now.isoformat(),
+                "partial": filled < CALENDAR_DAYS,
+                "days": days,
+            }
+            print(f"[info] календарь {key}: {filled}/{len(days)} дат", flush=True)
+    finally:
+        close_gf_browser()
 
     if len(calendars) > MAX_CALENDARS:
         ordered = sorted(
