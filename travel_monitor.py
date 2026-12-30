@@ -3607,6 +3607,23 @@ def scan_calendars(now, local_now, deals, state):
             "country": deal.get("destination_country") or "",
             "region": deal.get("region") or "us",
         }
+    for old_cal in calendars.values():
+        if not isinstance(old_cal, dict) or len(routes) >= MAX_CALENDARS:
+            continue
+        origin = (old_cal.get("origin") or "").upper()
+        destination = (old_cal.get("destination") or "").upper()
+        if origin not in ORIGIN_CITIES or not destination:
+            continue
+        key = calendar_key(origin, destination)
+        if key in routes:
+            continue
+        routes[key] = {
+            "origin": origin,
+            "destination": destination,
+            "city": old_cal.get("destination_city") or destination,
+            "country": old_cal.get("destination_country") or "",
+            "region": old_cal.get("region") or "us",
+        }
     if not routes:
         return calendars
 
@@ -3685,7 +3702,7 @@ def scan_calendars(now, local_now, deals, state):
                         graph_price = float(value)
                 live = None
                 if use_live_pages and not stop and time.time() <= deadline:
-                    time.sleep(1.0)
+                    time.sleep(0.8)
                     try:
                         live = google_live_search(
                             meta["origin"],
