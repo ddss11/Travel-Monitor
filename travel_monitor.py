@@ -1151,6 +1151,27 @@ def _google_flights_json(html_text):
     return payload
 
 
+GOOGLE_DEBUG_LEFT = 4
+
+
+def _google_debug_html(label, html_text):
+    global GOOGLE_DEBUG_LEFT
+    if GOOGLE_DEBUG_LEFT <= 0:
+        return
+    GOOGLE_DEBUG_LEFT -= 1
+    text = html_text or ""
+    print(
+        f"[debug] Google {label}: len={len(text)} ds1={'ds:1' in text} "
+        f"verify={'Verifying' in text} sorry={'sorry' in text.lower()}",
+        flush=True,
+    )
+    idx = text.find("ds:1")
+    if idx >= 0:
+        print(f"[debug] Google {label} snippet: {text[max(0, idx - 120):idx + 360]!r}", flush=True)
+    else:
+        print(f"[debug] Google {label} head: {text[:400]!r}", flush=True)
+
+
 def _extract_numeric_price(value):
     if isinstance(value, bool):
         return None
@@ -1235,16 +1256,17 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         html = fetch_flights_html(query) or ""
     except Exception as exc:
         print(f"[warn] Google Flights fetch {origin}-{destination}: {exc}", flush=True)
-    if not html:
+    parsed = parse_google_flights_html(html)
+    if not parsed:
+        _google_debug_html(f"fetch {origin}-{destination} {dep_s}", html)
         try:
-            html = browser_get(query.url()) or ""
+            html2 = browser_get(query.url()) or ""
         except Exception as exc:
             print(f"[warn] Google Flights browser {origin}-{destination}: {exc}", flush=True)
-            html = ""
-    if not html:
-        GOOGLE_CACHE[key] = None
-        return None
-    parsed = parse_google_flights_html(html)
+            html2 = ""
+        parsed = parse_google_flights_html(html2)
+        if not parsed:
+            _google_debug_html(f"browser {origin}-{destination} {dep_s}", html2)
     if not parsed:
         GOOGLE_CACHE[key] = None
         return None
