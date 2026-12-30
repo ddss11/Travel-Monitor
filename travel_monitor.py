@@ -12,6 +12,7 @@
 """
 
 import base64
+import gzip
 import html
 import json
 import os
@@ -1126,8 +1127,20 @@ def fast_flights_available():
         return False
 
 
+GOOGLE_PARSE_DEBUG = 3
+
+
+def _gf_debug(message):
+    global GOOGLE_PARSE_DEBUG
+    if GOOGLE_PARSE_DEBUG <= 0:
+        return
+    GOOGLE_PARSE_DEBUG -= 1
+    print(f"[debug] GF: {message}", flush=True)
+
+
 def _google_flights_json(html_text):
     if not html_text:
+        _gf_debug("empty html")
         return None
     match = re.search(r'<script[^>]*class="[^"]*ds:1[^"]*"[^>]*>([\s\S]*?)</script>', html_text, re.I)
     js = match.group(1) if match else ""
@@ -1138,15 +1151,19 @@ def _google_flights_json(html_text):
         if idx >= 0:
             js = html_text[idx : idx + 200000]
     if not js:
+        has_class = 'class="ds:1"' in html_text
+        has_key = "key: 'ds:1'" in html_text
+        _gf_debug(f"script not found len={len(html_text)} has_class={has_class} has_key={has_key}")
         return None
     data_idx = js.find("data:")
     if data_idx < 0:
+        _gf_debug(f"no data: in script len={len(js)}")
         return None
     text = js[data_idx + 5 :].lstrip()
     try:
         payload, _ = json.JSONDecoder().raw_decode(text)
     except Exception as exc:
-        print(f"[warn] Google Flights json: {exc}", flush=True)
+        _gf_debug(f"json error {exc} head={text[:120]!r}")
         return None
     return payload
 
@@ -1173,6 +1190,7 @@ def _extract_numeric_price(value):
 def parse_google_flights_html(html_text):
     payload = _google_flights_json(html_text)
     if not isinstance(payload, list):
+        _gf_debug(f"payload type={type(payload).__name__}")
         return None
     entries = []
     for index in (2, 3):
@@ -1182,6 +1200,11 @@ def parse_google_flights_html(html_text):
         if isinstance(block, list) and block and isinstance(block[0], list):
             entries.extend(block[0])
     if not entries:
+        shapes = []
+        for index in (2, 3):
+            block = payload[index] if len(payload) > index else None
+            shapes.append(f"p{index}=" + (f"list({len(block)})" if isinstance(block, list) else type(block).__name__))
+        _gf_debug(f"no entries payload_len={len(payload)} {' '.join(shapes)}")
         return None
     best = None
     for entry in entries:
@@ -1210,6 +1233,42 @@ def parse_google_flights_html(html_text):
     return best
 
 
+def _google_flights_page_url(query):
+    url = query.url()
+    url = url.replace("/travel/flights/search?", "/travel/flights?")
+    if "gl=" not in url:
+        url += "&gl=US"
+    return url
+
+
+def fetch_google_flights_page(query):
+    url = _google_flights_page_url(query)
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": UA,
+                "Accept-Language": "en-US,en;q=0.9",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read()
+            encoding = (resp.headers.get("Content-Encoding") or "").lower()
+            if "gzip" in encoding:
+                raw = gzip.decompress(raw)
+            html_text = raw.decode("utf-8", "replace")
+            if html_text:
+                return html_text
+    except Exception as exc:
+        print(f"[warn] Google Flights page {url.split('?')[0]}: {exc}", flush=True)
+    try:
+        return browser_get(url) or ""
+    except Exception as exc:
+        print(f"[warn] Google Flights primp {url.split('?')[0]}: {exc}", flush=True)
+        return ""
+
+
 def google_live_search(origin, destination, dep_date, ret_date, max_price, seat="economy"):
     """Возвращает самый дешёвый живой вариант туда-обратно или None."""
     dep_s = dep_date.isoformat() if isinstance(dep_date, date) else str(dep_date)
@@ -1219,7 +1278,6 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         return GOOGLE_CACHE[key]
 
     from fast_flights import FlightQuery, Passengers, create_query
-    from fast_flights.fetcher import fetch_flights_html
 
     query = create_query(
         flights=[
@@ -1233,18 +1291,8 @@ def google_live_search(origin, destination, dep_date, ret_date, max_price, seat=
         currency="USD",
         max_price=int(max_price),
     )
-    html = ""
-    try:
-        html = fetch_flights_html(query) or ""
-    except Exception as exc:
-        print(f"[warn] Google Flights fetch {origin}-{destination}: {exc}", flush=True)
-    if not html:
-        try:
-            html = browser_get(query.url()) or ""
-        except Exception as exc:
-            print(f"[warn] Google Flights browser {origin}-{destination}: {exc}", flush=True)
-            html = ""
-    parsed = parse_google_flights_html(html)
+    html_text = fetch_google_flights_page(query)
+    parsed = parse_google_flights_html(html_text)
     if not parsed:
         GOOGLE_CACHE[key] = None
         return None
